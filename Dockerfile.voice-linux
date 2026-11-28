@@ -1,0 +1,9 @@
+FROM python:3.12-slim
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HF_HOME=/models/hf SKYNET_SILERO_MODEL=/models/v5_6_ru.pt SKYNET_WHISPER_MODEL=small
+ARG TORCH_VERSION=2.15.0+cpu
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgomp1 && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch==${TORCH_VERSION}"
+COPY skynet_voice*.py test_skynet_voice.py prepare_voice_linux.py smoke_voice_core.py ./
+CMD ["python", "skynet_voice.py", "--voice", "silero:kseniya"]

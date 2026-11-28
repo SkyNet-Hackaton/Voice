@@ -236,6 +236,14 @@ class CorePhoneCall(PhoneCall):
                 interrupted.set()
 
         playback = asyncio.create_task(self.say(text)) if text else None
+
+        # Optional half-duplex mode for local SIP rehearsals.
+        if os.getenv("SKYNET_VOICE_HALF_DUPLEX", "0") == "1":
+            if playback is not None:
+                await playback
+                playback = None
+                LOG.warning("TTS finished; listening for client")
+
         self.utterance = Utterance(captured, on_speech=stop_playback, wait_for_playback=playback is not None,
                                    idle_seconds=idle_seconds, turn_end_frames=turn_end_frames)
         try:
@@ -295,8 +303,10 @@ class CorePhoneCall(PhoneCall):
                 text = ""
                 if pcm:
                     try:
+                        stt_started = time.perf_counter()
                         text = (await asyncio.to_thread(self.speech.transcribe, wave_input(pcm),
                                                         allow_empty=True)).strip()
+                        LOG.warning("STT: %.2fs", time.perf_counter() - stt_started)
                     except SpeakerError:
                         pass
                 if text and interrupted and repeated_prompt(text, last_prompt):
@@ -322,7 +332,9 @@ class CorePhoneCall(PhoneCall):
                         if troubleshooting_reply(reply):
                             troubleshooting_failed = speech_words(text) == "нет"
                             troubleshooting_worked = speech_words(text) == "да"
+                    core_started = time.perf_counter()
                     reply = await asyncio.to_thread(self.session.turn, "speech.final", text=text[:4000])
+                    LOG.warning("CORE: %.2fs state=%s action=%s", time.perf_counter() - core_started, reply.state, reply.action)
                     hold_used = False
                 else:
                     missed += 1

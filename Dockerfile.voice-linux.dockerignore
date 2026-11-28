@@ -1,0 +1,6 @@
+**
+!requirements.txt
+!skynet_voice*.py
+!test_skynet_voice.py
+!prepare_voice_linux.py
+!smoke_voice_core.py

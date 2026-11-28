@@ -1,0 +1,53 @@
+name: skynet-voice-linux
+services:
+  voice:
+    build:
+      context: .
+      dockerfile: Dockerfile.voice-linux
+      args:
+        TORCH_VERSION: ${TORCH_VERSION:-2.15.0+cpu}
+    # Linux only: CoreClient validates literal private/loopback IPs.
+    network_mode: host
+    environment:
+      CORE_TOKEN_VOICE: ${CORE_TOKEN_VOICE:-}
+      SKYNET_VOICE_PBX_TOKEN: ${SKYNET_VOICE_PBX_TOKEN:?Run python init_voice_linux.py first}
+      CORE_BASE_URL: http://127.0.0.1:${CORE_PORT:-8000}
+      HF_HOME: /models/hf
+      SKYNET_SILERO_MODEL: /models/v5_6_ru.pt
+      SKYNET_WHISPER_MODEL: small
+      SKYNET_VOICE_HALF_DUPLEX: ${SKYNET_VOICE_HALF_DUPLEX:-1}
+    command: ["python", "skynet_voice.py", "--core-url", "http://127.0.0.1:${CORE_PORT:-8000}", "--audio-host", "127.0.0.1", "--pbx-host", "127.0.0.1", "--voice", "silero:kseniya"]
+    volumes:
+      - voice-models:/models
+      - ./runtime/voice-linux:/runtime/voice-linux
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',8772),2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 90s
+  pbx:
+    profiles: [pbx]
+    image: ghcr.io/andrius/asterisk@sha256:d4aa1629e92b24e42c3b4555db8e3b2b54eca29e2c9ce7a56653d4257381e3c4
+    network_mode: host
+    user: "${VOICE_UID:-1000}:999"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      SKYNET_VOICE_PBX_TOKEN: ${SKYNET_VOICE_PBX_TOKEN:?Run python init_voice_linux.py first}
+      SKYNET_VOICE_AUDIO: 127.0.0.1:8771
+      SKYNET_VOICE_HTTP: http://127.0.0.1:8772
+      SKYNET_VOICE_TRANSFER_PROMPT: /skynet/transfer
+    depends_on:
+      voice:
+        condition: service_healthy
+    entrypoint: ["/usr/sbin/asterisk"]
+    command: ["-f"]
+    volumes:
+      - ./runtime/voice-linux/pjsip.conf:/etc/asterisk/pjsip.conf:ro
+      - ./runtime/voice-linux/rtp.conf:/etc/asterisk/rtp.conf:ro
+      - ./runtime/voice-linux/extensions.conf:/etc/asterisk/extensions.conf:ro
+      - ./runtime/voice-linux/handoff.wav:/skynet/handoff.wav:ro
+      - ./runtime/voice-linux/transfer.wav:/skynet/transfer.wav:ro
+volumes:
+  voice-models:

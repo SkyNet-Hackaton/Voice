@@ -148,7 +148,11 @@ class PhoneCall:
             await asyncio.sleep(max(0, deadline - loop.time()))
 
     async def say(self, text):
+        tts_started = time.perf_counter()
         audio = await asyncio.to_thread(speak_pcm, self.speech, text, self.voice)
+        log.warning("TTS: %.2fs; audio: %.2fs",
+                    time.perf_counter() - tts_started,
+                    len(audio) / (SAMPLE_RATE * 2))
         self.played.clear()
         self.output = memoryview(audio)
         await self.played.wait()
