@@ -480,6 +480,18 @@ class PhoneProsodyTests(unittest.TestCase):
         self.assertIs(wrapper.speak("Чем помочь?", "windows"), speech.speak.return_value)
         speech.speak.assert_called_once_with("Чем помочь?", "windows")
 
+    def test_silero_uses_shared_wave_renderer_and_plain_text_fallback(self):
+        speech = Mock()
+        wrapper = SkyNetSpeech(speech, "silero:xenia")
+        speech.silero.speak.reset_mock()
+        phrase = "Чем вам помочь?"
+        self.assertIs(wrapper.speak(phrase, "silero:xenia"), speech.silero.speak.return_value)
+        speech.silero.speak.assert_called_once_with(phone_ssml(phrase), "xenia", ssml=True)
+        speech.silero.speak.side_effect = SpeakerError("SSML failure")
+        with self.assertLogs("skynet_voice_prosody", "WARNING"):
+            self.assertIs(wrapper.speak(phrase, "silero:xenia"), speech.speak.return_value)
+        speech.speak.assert_called_once_with(phrase, "silero:xenia")
+
     def test_warmup_reuses_only_fixed_lines_for_the_configured_voice(self):
         speech = Mock()
         wrapper = SkyNetSpeech(speech, "windows")

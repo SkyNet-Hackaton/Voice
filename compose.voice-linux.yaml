@@ -46,7 +46,7 @@ services:
       # caller has to speak for this long with a confident VAD score.
       SKYNET_BARGEIN_MIN_MS: ${SKYNET_BARGEIN_MIN_MS:-350}
       SKYNET_BARGEIN_VAD: ${SKYNET_BARGEIN_VAD:-0.7}
-    command: ["python", "skynet_voice.py", "--core-url", "http://127.0.0.1:${CORE_PORT:-8000}", "--audio-host", "127.0.0.1", "--pbx-host", "127.0.0.1", "--voice", "silero:kseniya"]
+    command: ["python", "skynet_voice.py", "--core-url", "http://127.0.0.1:${CORE_PORT:-8000}", "--audio-host", "127.0.0.1", "--pbx-host", "127.0.0.1"]
     volumes:
       - voice-models:/models
       - ./runtime/voice-linux:/runtime/voice-linux

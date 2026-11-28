@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 from faster_whisper import WhisperModel
-from skynet_voice_audio import LocalSpeech, SILERO_SHA256
+from skynet_voice_audio import DEFAULT_SILERO_VOICE, LocalSpeech, SILERO_SHA256
 from skynet_voice_prosody import TRANSFER_NOTICE, SkyNetSpeech
 from skynet_voice_transport import speak_pcm, wave_input
 
@@ -34,14 +34,14 @@ def main():
     print('Whisper model cached', flush=True)
     speech = LocalSpeech()
     speech.load_transcriber()
-    speech = SkyNetSpeech(speech, 'silero:kseniya')
+    speech = SkyNetSpeech(speech, DEFAULT_SILERO_VOICE)
     run = Path('/runtime/voice-linux')
     for name, phrase in [('handoff.wav', 'Это тестовая линия оператора. Звонок дошёл.'), ('transfer.wav', TRANSFER_NOTICE)]:
         path = run / name
         tmp = path.with_suffix('.tmp')
-        tmp.write_bytes(wave_input(speak_pcm(speech, phrase, 'silero:kseniya')))
+        tmp.write_bytes(wave_input(speak_pcm(speech, phrase, DEFAULT_SILERO_VOICE)))
         tmp.replace(path)
-    sample = wave_input(speak_pcm(speech, 'Не прошёл платёж', 'silero:kseniya'))
+    sample = wave_input(speak_pcm(speech, 'Не прошёл платёж', DEFAULT_SILERO_VOICE))
     text = speech.transcribe(sample)
     print('TTS -> STT synthetic probe:', text, flush=True)
     if not text.strip():

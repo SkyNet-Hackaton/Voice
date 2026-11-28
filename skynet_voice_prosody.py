@@ -4,10 +4,6 @@ import logging
 import re
 from html import escape
 
-from skynet_voice_audio import SpeakerError
-from skynet_voice_transport import SAMPLE_RATE, wave_input
-
-
 LOG = logging.getLogger(__name__)
 TRANSFER_NOTICE = "Сейчас соединю вас с оператором. Пожалуйста, оставайтесь на линии."
 SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?…])\s+(?=[А-ЯЁA-Z])")
@@ -53,17 +49,9 @@ class SkyNetSpeech:
             return self.fixed_audio[text]
         if self.silero is None or not voice.startswith("silero:"):
             return self.speech.speak(text, voice)
-        import torch
-
         try:
-            with self.silero.lock, torch.inference_mode():
-                audio = self.silero.model.apply_tts(ssml_text=phone_ssml(text),
-                                                    speaker=voice.removeprefix("silero:"),
-                                                    sample_rate=SAMPLE_RATE)
-                if audio.numel() == 0 or not bool(audio.abs().max() > 0.0001):
-                    raise SpeakerError("Silero не вернул звук для телефонной линии.")
-                pcm = audio.clamp(-1, 1).mul(32767).to(torch.int16).numpy().astype("<i2", copy=False)
-        except (AssertionError, OSError, RuntimeError, ValueError, SpeakerError) as error:
+            # AudioSocket downsamples the WAV once, on the way to the line.
+            return self.silero.speak(phone_ssml(text), voice.removeprefix("silero:"), ssml=True)
+        except (AssertionError, OSError, RuntimeError, ValueError) as error:
             LOG.warning("Телефонная разметка Silero не сработала (%s). Повтор без разметки.", type(error).__name__)
             return self.speech.speak(text, voice)
-        return wave_input(pcm.tobytes())

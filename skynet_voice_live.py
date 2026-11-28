@@ -10,7 +10,7 @@ import sys
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
-from skynet_voice_audio import LocalSpeech
+from skynet_voice_audio import DEFAULT_SILERO_VOICE, LocalSpeech
 from skynet_voice_prosody import TRANSFER_NOTICE
 from skynet_voice_testkit import IMAGE, ROOT, wait_for
 from skynet_voice_transport import speak_pcm, wave_input
@@ -202,7 +202,7 @@ def start(open_phone):
         if local_port_open(AUDIO_PORT):
             raise RuntimeError(f"Порт Voice {AUDIO_PORT} занят другим сервисом")
         start_python("voice", ["skynet_voice.py", "--core-url", CORE_URL, "--audio-port", str(AUDIO_PORT),
-                              "--pbx-port", str(PBX_PORT), "--voice", "silero:kseniya"], ROOT, voice_env)
+                              "--pbx-port", str(PBX_PORT), "--voice", DEFAULT_SILERO_VOICE], ROOT, voice_env)
         wait_for(lambda: local_port_open(PBX_PORT), 55, "Не запустился Voice. Смотри runtime/skynet-live/voice.log")
     if docker("inspect", "--format", "{{.State.Running}}", PBX, check=False).stdout.strip() != "true":
         write_pbx(data["SIP_PASSWORD"])

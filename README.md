@@ -21,6 +21,8 @@ Invoke-WebRequest -Uri 'https://models.silero.ai/models/tts/ru/v5_6_ru.pt?downlo
 
 Скачай зависимости и модели до работы со звонками. При запуске Voice загружает Whisper только из локального файла или кэша и сверяет SHA-256 модели Silero. Для отдельного хранилища задай `SKYNET_SILERO_MODEL` и `SKYNET_WHISPER_MODEL`. Модели и лицензии описаны в проектах [Silero](https://github.com/snakers4/silero-models) и [Faster Whisper](https://github.com/SYSTRAN/faster-whisper).
 
+По умолчанию отвечает Silero `xenia`. Модель генерирует речь на 24 кГц, Voice преобразует звук в 8 кГц для AudioSocket. Прежний голос доступен при прямом запуске через `--voice silero:kseniya`.
+
 ## Подключение к командному Core
 
 1. Запусти Core по его инструкции. Voice использует `POST /v1/voice/events`, включая `speech.interrupted`, `handoff.connected` и `handoff.failed`. При включённой авторизации Core передай в Voice ролевой `CORE_TOKEN_VOICE`.
@@ -28,7 +30,7 @@ Invoke-WebRequest -Uri 'https://models.silero.ai/models/tts/ru/v5_6_ru.pt?downlo
 3. Добавь [правила вызова](skynet_voice_pbx.conf) в Asterisk. Задай `SKYNET_VOICE_AUDIO=127.0.0.1:8771`, `SKYNET_VOICE_HTTP=http://127.0.0.1:8772` и `SKYNET_VOICE_TRANSFER_PROMPT` с локальным путём к объявлению на русском без расширения. В контексте `skynet-voice-operators` настрой `support`, `billing`, `sales`, `business` и `general`. Направь внутренний `700` в `skynet-voice-demo`. Карточка передаётся по `${SKYNET_VOICE_CARD}`. Подробную трассировку правил вызова отключи, чтобы токен из заголовка не попал в журнал.
 
 ```powershell
-.\.venv\Scripts\python.exe -B -X utf8 skynet_voice.py --core-url http://127.0.0.1:8000 --voice silero:kseniya
+.\.venv\Scripts\python.exe -B -X utf8 skynet_voice.py --core-url http://127.0.0.1:8000 --voice silero:xenia
 ```
 
 Адрес Core должен быть локальным или внутренним IP. Voice обрабатывает звук в памяти и отправляет в Core распознанные реплики. Для реальной линии ограничь доступ к портам АТС и Voice внутри контура SkyNet.

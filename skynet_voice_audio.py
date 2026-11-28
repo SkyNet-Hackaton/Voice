@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent
 SILERO_NAME = "v5_6_ru.pt"
 SILERO_SHA256 = "04cc9b1d08ce38bcaa9d02c488d80d3e6806d17f7eaa7c95982f36a3cbf50b2e"
 SILERO_SPEAKERS = ("kseniya", "xenia", "baya", "aidar", "eugene")
+DEFAULT_SILERO_VOICE = "silero:xenia"
 # Whisper occasionally invents these phrases from line noise. They are not
 # plausible SkyNet support answers, so drop such segments instead of acting on
 # them. This is a safe guard, not a replacement for VAD or confidence checks.
@@ -111,7 +112,7 @@ class Silero:
         self.model = None
         self.lock = threading.Lock()
 
-    def speak(self, text, speaker):
+    def speak(self, text, speaker, *, ssml=False):
         import torch
 
         with self.lock, torch.inference_mode():
@@ -123,7 +124,10 @@ class Silero:
                     torch.set_num_threads(min(4, torch.get_num_threads()))
                     self.model = torch.package.PackageImporter(source).load_pickle("tts_models", "model")
             rate = 24000
-            audio = self.model.apply_tts(text=text.replace("*", ""), speaker=speaker, sample_rate=rate)
+            content = {"ssml_text": text} if ssml else {"text": text.replace("*", "")}
+            audio = self.model.apply_tts(**content, speaker=speaker, sample_rate=rate)
+            if audio.numel() == 0 or not bool(audio.abs().max() > 0.0001):
+                raise SpeakerError("Silero не вернул звук для телефонной линии.")
             pcm = audio.clamp(-1, 1).mul(32767).to(torch.int16).numpy().astype("<i2", copy=False)
         data = io.BytesIO()
         with wave.open(data, "wb") as wav:
