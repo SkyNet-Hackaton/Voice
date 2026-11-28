@@ -38,8 +38,12 @@ SYMPTOMS = {
     "нет доступа в интернет": "не работает интернет",
     "нестабильное соединение": "пропадает связь",
 }
+PHONE_GREETING = "Здравствуйте, это Скайнет. Чем вам помочь?"
+SUPPORT_HANDOFF = "Сейчас переведу вас в техподдержку."
+SPECIALIST_HANDOFF = "Сейчас соединю вас со специалистом."
+FREQUENT_PHONE_LINES = (PHONE_GREETING, SUPPORT_HANDOFF, SPECIALIST_HANDOFF)
 STOCK_LINES = {
-    "Здравствуйте! Вы позвонили в SkyNet. Чем могу помочь?": "Здравствуйте, это Скайнет. Чем помочь?",
+    "Здравствуйте! Вы позвонили в SkyNet. Чем могу помочь?": PHONE_GREETING,
     "На каких устройствах наблюдается проблема?": "На каких устройствах это происходит? Например, на телефоне или ноутбуке.",
     "Платёж уже отображается в личном кабинете?": "Вы уже видите платёж в личном кабинете?",
     "По какому адресу нужно подключить интернет?": "Подскажите улицу и номер дома.",
@@ -231,8 +235,8 @@ def technical_summary(summary):
 def spoken_reply(reply, *, troubleshooting_failed=False):
     if reply.action == "handoff_ready":
         if reply.department == "support":
-            return "Сейчас переведу вас в техподдержку."
-        return "Сейчас соединю вас со специалистом."
+            return SUPPORT_HANDOFF
+        return SPECIALIST_HANDOFF
     text = reply.text
     if reply.state == "answer_followup" and text.endswith(HELP_QUESTION):
         if troubleshooting_reply(reply):

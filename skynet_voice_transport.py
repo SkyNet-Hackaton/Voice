@@ -93,7 +93,8 @@ class Utterance:
     """End each turn at a pause, with bounded leading silence and duration."""
 
     def __init__(self, done, on_speech=None, *, wait_for_playback=False, idle_seconds=8,
-                 turn_end_frames=END_OF_TURN_FRAMES, vad=None, armed=True):
+                 turn_end_frames=END_OF_TURN_FRAMES, endpoint_frames=ENDPOINT_FRAMES,
+                 vad=None, armed=True):
         self.done = done
         self.on_speech = on_speech
         self.wait_for_playback = wait_for_playback
@@ -101,6 +102,7 @@ class Utterance:
         self.preroll = deque(maxlen=25)
         self.wait_limit = idle_seconds / FRAME_SECONDS
         self.turn_end_frames = turn_end_frames
+        self.endpoint_frames = endpoint_frames
         self.voiced_frames = 0
         self.lead = deque(maxlen=max(10, BARGEIN_FRAMES + 5))
         self.recording = bytearray()
@@ -197,13 +199,14 @@ class Utterance:
         self.trailing = 0 if voiced else self.trailing + 1
         if self.vad is not None:
             self.quiet_frames = self.quiet_frames + 1 if self.probability < VAD_END else 0
-            paused = self.quiet_frames >= ENDPOINT_FRAMES
+            paused = self.quiet_frames >= self.endpoint_frames
         else:
             median = sorted(self.recent)[len(self.recent) // 2]
             quiet = (len(self.recent) == ENDPOINT_FRAMES
                      and median < max(SPEECH_RMS, 0.6 * self.speech_ref))
             self.quiet_frames = 0 if voiced or not quiet else self.quiet_frames + 1
-            paused = self.quiet_frames >= ENDPOINT_CONFIRM
+            extra_pause = max(0, self.endpoint_frames - ENDPOINT_FRAMES)
+            paused = self.quiet_frames >= ENDPOINT_CONFIRM + extra_pause
         if (paused
                 or self.trailing >= self.turn_end_frames
                 or len(self.recording) >= MAX_UTTERANCE_FRAMES * FRAME_BYTES):

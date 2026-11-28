@@ -21,11 +21,12 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from uuid import UUID, uuid4
 
 from skynet_voice_audio import LocalSpeech, SpeakerError
-from skynet_voice_dialogue import (ROUTER_ADVICE, confirmation_verdict, help_result_text, is_wait_request,
-                                   speech_words, spoken_reply, troubleshoot_result_text, troubleshooting_reply)
+from skynet_voice_dialogue import (FREQUENT_PHONE_LINES, ROUTER_ADVICE, confirmation_verdict, help_result_text,
+                                   is_wait_request, speech_words, spoken_reply, troubleshoot_result_text,
+                                   troubleshooting_reply)
 from skynet_voice_prosody import SkyNetSpeech
-from skynet_voice_transport import (END_OF_TURN_FRAMES, MAX_UTTERANCE_SECONDS, VAD_ENABLED, PhoneCall,
-                                    Utterance, frames_for_ms, serve_phone, speak_pcm, wave_input)
+from skynet_voice_transport import (END_OF_TURN_FRAMES, ENDPOINT_FRAMES, MAX_UTTERANCE_SECONDS, VAD_ENABLED,
+                                    PhoneCall, Utterance, frames_for_ms, serve_phone, wave_input)
 from skynet_voice_vad import load_vad
 
 
@@ -33,8 +34,9 @@ LOG = logging.getLogger(__name__)
 DEPARTMENTS = frozenset({"support", "billing", "sales", "business", "general"})
 ACTIONS = frozenset({"listen", "stop_tts", "handoff_ready", "end"})
 OPEN_QUESTION_STATES = frozenset({"identify_intent", "collect", "choose_priority", "troubleshoot"})
-# 1.66 s by default for a pause inside an address or problem description.
-OPEN_QUESTION_END_FRAMES = frames_for_ms("SKYNET_OPEN_QUESTION_END_MS", 900)
+OPEN_QUESTION_END_FRAMES = frames_for_ms("SKYNET_OPEN_QUESTION_END_MS", 1200)
+# Leave room between clauses while collecting facts. Confirmation stays quick.
+OPEN_QUESTION_ENDPOINT_FRAMES = max(ENDPOINT_FRAMES, frames_for_ms("SKYNET_OPEN_QUESTION_ENDPOINT_MS", 1000))
 
 
 def _same_spoken_word(left, right):
@@ -256,7 +258,8 @@ class VoiceGateway:
 
 
 class CorePhoneCall(PhoneCall):
-    async def prompt_and_capture(self, text, *, idle_seconds=8, turn_end_frames=END_OF_TURN_FRAMES):
+    async def prompt_and_capture(self, text, *, idle_seconds=8, turn_end_frames=END_OF_TURN_FRAMES,
+                                 endpoint_frames=ENDPOINT_FRAMES):
         loop = asyncio.get_running_loop()
         captured = loop.create_future()
         interrupted = asyncio.Event()
@@ -277,7 +280,7 @@ class CorePhoneCall(PhoneCall):
 
         self.utterance = Utterance(captured, on_speech=stop_playback, wait_for_playback=playback is not None,
                                    idle_seconds=idle_seconds, turn_end_frames=turn_end_frames,
-                                   armed=not guarded)
+                                   endpoint_frames=endpoint_frames, armed=not guarded)
         if guarded:
             # Baresip keeps playing for a moment after the last frame is
             # written. Buffer that window instead of discarding it, so a caller
@@ -356,8 +359,12 @@ class CorePhoneCall(PhoneCall):
                     prompt, idle = "", quiet_retry
                 elif prompt:
                     last_prompt = prompt
-                end_frames = OPEN_QUESTION_END_FRAMES if reply.state in OPEN_QUESTION_STATES else END_OF_TURN_FRAMES
-                pcm, interrupted = await self.prompt_and_capture(prompt, idle_seconds=idle, turn_end_frames=end_frames)
+                open_question = reply.state in OPEN_QUESTION_STATES
+                pcm, interrupted = await self.prompt_and_capture(
+                    prompt, idle_seconds=idle,
+                    turn_end_frames=OPEN_QUESTION_END_FRAMES if open_question else END_OF_TURN_FRAMES,
+                    endpoint_frames=OPEN_QUESTION_ENDPOINT_FRAMES if open_question else ENDPOINT_FRAMES,
+                )
                 text = ""
                 if pcm:
                     samples = array("h")
@@ -543,7 +550,7 @@ def main():
         speech.load_transcriber()
         speech.warmup()
         speech = SkyNetSpeech(speech, voice)
-        speak_pcm(speech, "Здравствуйте. Чем помочь?", voice)
+        speech.warmup(FREQUENT_PHONE_LINES)
         if VAD_ENABLED:
             # Pay the ONNX import/session cost at startup, not on the first turn.
             load_vad()

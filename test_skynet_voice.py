@@ -7,13 +7,13 @@ import unittest
 from contextlib import nullcontext
 from urllib.error import HTTPError
 from uuid import uuid4
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 # Legacy RMS-gate cases below are only meaningful with the Silero gate off.
 os.environ["SKYNET_VAD"] = "off"
 
-from skynet_voice import (OPEN_QUESTION_END_FRAMES, CoreClient, CorePhoneCall, Reply, VoiceSession,
-                          repeated_prompt)
+from skynet_voice import (OPEN_QUESTION_END_FRAMES, OPEN_QUESTION_ENDPOINT_FRAMES, CoreClient, CorePhoneCall,
+                          Reply, VoiceSession, repeated_prompt)
 from skynet_voice_audio import SpeakerError, correct_domain_words, normalise_peak
 from skynet_voice_dialogue import (HELP_QUESTION, WIFI_ADVICE, confirmation_text, confirmation_verdict,
                                    help_result_text, is_unintelligible_answer, is_wait_request, requests_repeat,
@@ -270,6 +270,18 @@ class VoiceGateTests(unittest.IsolatedAsyncioTestCase):
         # 30 speech frames + the 400 ms pause that ends the turn.
         self.assertLessEqual(len(captured.result()), (30 + 25) * FRAME_BYTES)
 
+    async def test_silero_vad_keeps_pause_between_details_in_open_answer(self):
+        captured = asyncio.get_running_loop().create_future()
+        vad = FakeVAD([0.9] * 12 + [0.02] * 45 + [0.9] * 12 + [0.02] * 60)
+        utterance = Utterance(captured, vad=vad, turn_end_frames=OPEN_QUESTION_END_FRAMES,
+                              endpoint_frames=OPEN_QUESTION_ENDPOINT_FRAMES)
+        speech = self.frame(500) * 12
+        pause = bytes(FRAME_BYTES * 45)
+        utterance.feed(speech + pause)
+        self.assertFalse(captured.done())
+        utterance.feed(speech + bytes(FRAME_BYTES * 60))
+        self.assertTrue((await captured).startswith(speech + pause + speech))
+
     async def test_short_pause_inside_a_phrase_does_not_end_the_turn(self):
         captured = asyncio.get_running_loop().create_future()
         vad = FakeVAD([0.9] * 10 + [0.02] * 15 + [0.9] * 10 + [0.02] * 60)
@@ -403,6 +415,7 @@ class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
         first_prompt = call.prompt_and_capture.await_args_list[0]
         self.assertEqual(first_prompt.kwargs["idle_seconds"], 60)
         self.assertEqual(first_prompt.kwargs["turn_end_frames"], OPEN_QUESTION_END_FRAMES)
+        self.assertEqual(first_prompt.kwargs["endpoint_frames"], OPEN_QUESTION_ENDPOINT_FRAMES)
 
     async def test_empty_capture_at_confirmation_repeats_the_summary(self):
         for echo in ("", "На ноутбуке не работает интернет."):
@@ -453,8 +466,8 @@ class PhoneProsodyTests(unittest.TestCase):
     def test_recap_and_question_have_separate_prosody(self):
         self.assertEqual(
             phone_ssml("На ноутбуке не работает интернет. Передать это в техподдержку?"),
-            '<speak>На ноутбуке не работает интернет.<break time="220ms"/> '
-            '<prosody rate="95%">*Передать* это в техподдержку?</prosody></speak>',
+            '<speak>На ноутбуке не работает интернет.<break time="110ms"/> '
+            'Передать это в техподдержку?</speak>',
         )
 
     def test_arbitrary_reply_text_cannot_insert_markup(self):
@@ -466,3 +479,14 @@ class PhoneProsodyTests(unittest.TestCase):
         wrapper = SkyNetSpeech(speech, "windows")
         self.assertIs(wrapper.speak("Чем помочь?", "windows"), speech.speak.return_value)
         speech.speak.assert_called_once_with("Чем помочь?", "windows")
+
+    def test_warmup_reuses_only_fixed_lines_for_the_configured_voice(self):
+        speech = Mock()
+        wrapper = SkyNetSpeech(speech, "windows")
+        wrapper.warmup(("Здравствуйте, это SkyNet.",))
+        static_audio = wrapper.speak("Здравствуйте, это Скайнет.", "")
+        self.assertIs(static_audio, speech.speak.return_value)
+        speech.speak.assert_called_once_with("Здравствуйте, это Скайнет.", "")
+        for _ in range(2):
+            wrapper.speak("Wi‑Fi не работает.", "")
+        self.assertEqual(speech.speak.call_args_list[1:], [call("вай-фай не работает.", "")] * 2)
