@@ -38,14 +38,14 @@ SYMPTOMS = {
     "нет доступа в интернет": "не работает интернет",
     "нестабильное соединение": "пропадает связь",
 }
-PHONE_GREETING = "Здравствуйте, это Скайнет. Чем вам помочь?"
+PHONE_GREETING = "Здравствуйте! Это Скайнет. Чем могу помочь?"
 SUPPORT_HANDOFF = "Сейчас переведу вас в техподдержку."
 SPECIALIST_HANDOFF = "Сейчас соединю вас со специалистом."
 FREQUENT_PHONE_LINES = (PHONE_GREETING, SUPPORT_HANDOFF, SPECIALIST_HANDOFF)
 STOCK_LINES = {
     "Здравствуйте! Вы позвонили в SkyNet. Чем могу помочь?": PHONE_GREETING,
     "На каких устройствах наблюдается проблема?": "На каких устройствах это происходит? Например, на телефоне или ноутбуке.",
-    "Платёж уже отображается в личном кабинете?": "Вы уже видите платёж в личном кабинете?",
+    "Платёж уже отображается в личном кабинете?": "Платёж уже виден в личном кабинете?",
     "По какому адресу нужно подключить интернет?": "Подскажите улицу и номер дома.",
     "По какому адресу возникает проблема?": "По какому адресу пропала связь?",
     "Какого результата вы ждёте от специалиста?": "Что вам нужно в первую очередь?",
@@ -252,7 +252,7 @@ def spoken_reply(reply, *, troubleshooting_failed=False):
         return text
     natural = technical_summary(summary)
     if natural:
-        question = followup.removesuffix(CONFIRM_QUESTION) + "Передать это в техподдержку?"
+        question = followup.removesuffix(CONFIRM_QUESTION) + "Соединить вас с техподдержкой?"
         lead = "Поняла. " if troubleshooting_failed or failed_diagnostics else ""
         return f"{lead}{natural} {question}"
     if summary == "разговор с сотрудником" and followup == CONFIRM_QUESTION:

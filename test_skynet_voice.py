@@ -302,14 +302,14 @@ class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
 
     def test_laptop_summary_has_one_clear_question(self):
         self.assertEqual(spoken_reply(self.confirmation),
-                         "На ноутбуке не работает интернет. Передать это в техподдержку?")
+                         "На ноутбуке не работает интернет. Соединить вас с техподдержкой?")
 
     def test_summary_keeps_multiple_devices_and_payment(self):
         reply = Reply("listen", "Правильно понимаю: нет доступа в интернет; на устройствах — телефон, ноутбук; "
                       "по вашим словам, платёж зачислен? Передать это обращение специалисту?",
                       confirmation_id="confirmation")
         self.assertEqual(spoken_reply(reply), "На телефоне и ноутбуке не работает интернет. "
-                         "Вы сказали, что платёж зачислен. Передать это в техподдержку?")
+                         "Вы сказали, что платёж зачислен. Соединить вас с техподдержкой?")
 
     def test_summary_with_unfamiliar_details_is_preserved(self):
         text = "Правильно понимаю: нет доступа в интернет; на устройствах — новый роутер? Передать это обращение специалисту?"
@@ -375,13 +375,13 @@ class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
                       confirmation_id="c", state="confirm")
         self.assertEqual(spoken_reply(reply),
                          "Поняла. На ноутбуке не работает интернет. Удалённая диагностика не помогла. "
-                         "Передать это в техподдержку?")
+                         "Соединить вас с техподдержкой?")
 
     def test_checks_the_service_outcome_with_a_specific_question(self):
         reply = Reply("listen", WIFI_ADVICE + HELP_QUESTION, state="answer_followup")
         self.assertEqual(spoken_reply(reply), WIFI_ADVICE + " Получилось открыть сайт?")
         self.assertEqual(spoken_reply(self.confirmation, troubleshooting_failed=True),
-                         "Поняла. На ноутбуке не работает интернет. Передать это в техподдержку?")
+                         "Поняла. На ноутбуке не работает интернет. Соединить вас с техподдержкой?")
 
     async def test_wait_request_keeps_the_same_problem_open(self):
         call = CorePhoneCall(None, None, None, Mock(), "windows", False)
@@ -428,7 +428,7 @@ class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
             await call.dialog()
             waiting = call.prompt_and_capture.await_args_list[1]
             self.assertEqual(waiting.args[0], "На ноутбуке не работает интернет. "
-                             "Передать это в техподдержку?")
+                             "Соединить вас с техподдержкой?")
             self.assertEqual(waiting.kwargs["idle_seconds"], 8)
             call.session.turn.assert_called_once_with("speech.final", text="Только на телефоне.")
 
@@ -463,13 +463,27 @@ class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PhoneProsodyTests(unittest.TestCase):
-    def test_offline_supertonic_is_preferred_when_available(self):
+    def test_auto_prefers_local_russian_voice_then_existing_engines(self):
+        self.assertEqual(choose_voice({"tera:ru_f1", "supertonic:F2", "silero:xenia"}), "tera:ru_f1")
         self.assertEqual(choose_voice({"silero:xenia", "windows", "supertonic:F2"}), "supertonic:F2")
         self.assertEqual(choose_voice({"silero:xenia", "windows"}), "silero:xenia")
+
+    def test_auto_checks_the_next_engine_after_a_failed_russian_voice(self):
+        speech = LocalSpeech()
+        tera, supertonic = Mock(), Mock()
+        speech.optional_synths = {"tera": tera, "supertonic": supertonic}
+        tera.speak.side_effect = SpeakerError("invalid audio")
+        installed = {"tera:ru_f1", "supertonic:F2", "silero:xenia"}
+        with patch.object(speech, "available_voices", return_value=installed):
+            with self.assertLogs("voice.tts", "WARNING"):
+                self.assertEqual(speech.select_voice("auto"), "supertonic:F2")
+        tera.speak.assert_called_once_with("Здравствуйте.", "ru_f1")
+        supertonic.speak.assert_called_once_with("Здравствуйте.", "F2")
 
     def test_supertonic_preflight_exposes_failures_and_runtime_has_fallback(self):
         speech = LocalSpeech()
         speech.supertonic = Mock()
+        speech.optional_synths["supertonic"] = speech.supertonic
         speech.supertonic.speak.side_effect = SpeakerError("invalid audio")
         speech.silero = Mock()
         with patch.object(speech, "available_voices", return_value={"supertonic:F2", "silero:xenia"}):
@@ -486,9 +500,9 @@ class PhoneProsodyTests(unittest.TestCase):
 
     def test_recap_and_question_have_separate_prosody(self):
         self.assertEqual(
-            phone_ssml("На ноутбуке не работает интернет. Передать это в техподдержку?"),
+            phone_ssml("На ноутбуке не работает интернет. Соединить вас с техподдержкой?"),
             '<speak>На ноутбуке не работает интернет.<break time="110ms"/> '
-            'Передать это в техподдержку?</speak>',
+            'Соединить вас с техподдержкой?</speak>',
         )
 
     def test_arbitrary_reply_text_cannot_insert_markup(self):

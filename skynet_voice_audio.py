@@ -22,6 +22,7 @@ SILERO_SHA256 = "04cc9b1d08ce38bcaa9d02c488d80d3e6806d17f7eaa7c95982f36a3cbf50b2
 SILERO_SPEAKERS = ("kseniya", "xenia", "baya", "aidar", "eugene")
 DEFAULT_SILERO_VOICE = "silero:xenia"
 DEFAULT_SUPERTONIC_VOICE = "supertonic:F2"
+DEFAULT_TERA_VOICE = "tera:ru_f1"
 SUPERTONIC_STYLES = tuple(f"{gender}{index}" for gender in "FM" for index in range(1, 6))
 TTS_LOG = logging.getLogger("voice.tts")
 # Whisper occasionally invents these phrases from line noise. They are not
@@ -93,7 +94,7 @@ class SpeakerError(ValueError):
 
 
 def choose_voice(installed):
-    return next((voice for voice in (DEFAULT_SUPERTONIC_VOICE, DEFAULT_SILERO_VOICE)
+    return next((voice for voice in (DEFAULT_TERA_VOICE, DEFAULT_SUPERTONIC_VOICE, DEFAULT_SILERO_VOICE)
                  if voice in installed), "windows")
 
 
@@ -193,6 +194,65 @@ class Supertonic:
         return pcm_wave(pcm.tobytes(), rate)
 
 
+class TeraSpeech:
+    STYLES = ("ru_f1", "ru_f2", "ru_m1", "ru_m5")
+    DOMAIN_STRESS = {
+        "скайнет": "ск+айнет", "ноутбук": "ноутб+ук", "ноутбуке": "ноутб+уке",
+        "личный": "л+ичный", "личном": "л+ичном", "личного": "л+ичного",
+        "техподдержка": "техподд+ержка", "техподдержку": "техподд+ержку",
+        "техподдержкой": "техподд+ержкой",
+    }
+    UNSTRESSED = ("в", "во", "на", "не", "со", "к", "ко", "из", "по", "у", "о", "об", "от", "до", "за")
+    RUNTIME_DIGESTS = {
+        "teratts": "a75273a935a0d938a2aef07365ef955a1ba5f08fdc1ba4d9fe3ee1ff68e768f8",
+        "teratts_ruaccent": "0e991d3a896187420635f81d4fc4ab0805c330d04a60508f5fb98d40e659ab67",
+    }
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.engine = None
+
+    def available_voices(self):
+        if not (self.path / "models" / "sampler_distilled_cfg3_8step.onnx").is_file():
+            return set()
+        return {f"tera:{name}" for name in self.STYLES
+                if (self.path / "styles" / name / "style_ttl.npy").is_file()}
+
+    def speak(self, text, style):
+        import numpy as np
+
+        try:
+            with self.lock:
+                if self.engine is None:
+                    for name, expected in self.RUNTIME_DIGESTS.items():
+                        spec = importlib.util.find_spec(name)
+                        script = self.path / (name + ".py")
+                        if spec is None or not spec.origin or Path(spec.origin).resolve() != script.resolve():
+                            raise ValueError("Добавь каталог локальной модели TeraTTS в PYTHONPATH.")
+                        with script.open("rb") as source:
+                            if hashlib.file_digest(source, "sha256").hexdigest() != expected:
+                                raise ValueError("Контрольная сумма исходников TeraTTS не совпала.")
+                    import teratts
+
+                    self.backend = teratts
+                    self.engine = teratts.load_model(self.path, threads=4, ruaccent_mode="dictionary")
+                    accents = self.engine.accentizer.accents
+                    accents.update(self.DOMAIN_STRESS)
+                    for word in self.UNSTRESSED:
+                        accents.pop(word, None)
+                # Model markup is reserved for the adapter; Core replies remain plain text.
+                plain = re.sub(r"\+(?=\d)", "плюс ", text)
+                plain = plain.translate(str.maketrans({"<": " ", ">": " ", "+": "", "*": ""}))
+                samples = self.backend.generate_speech(self.engine, f"<ru>{plain}</ru>", style)
+                if not samples.size or not np.isfinite(samples).all() or np.max(np.abs(samples)) < 0.0001:
+                    raise ValueError("Синтезатор вернул пустой звук.")
+                pcm = np.rint(np.clip(samples, -0.95, 0.95) * 32767).astype("<i2")
+        except Exception as error:
+            raise SpeakerError(f"TeraTTS не озвучил реплику ({type(error).__name__}).") from error
+        return pcm_wave(pcm.tobytes(), self.backend.SAMPLE_RATE)
+
+
 class LocalSpeech:
     def __init__(self):
         self.model = None
@@ -202,6 +262,9 @@ class LocalSpeech:
         self.silero = Silero(path)
         model_dir = Path(os.environ.get("SKYNET_SUPERTONIC_MODEL", ROOT / "runtime" / "supertonic-3"))
         self.supertonic = Supertonic(model_dir)
+        tera_dir = Path(os.environ.get("SKYNET_TERA_MODEL", ROOT / "runtime" / "tera-assets"))
+        self.tera = TeraSpeech(tera_dir)
+        self.optional_synths = {"tera": self.tera, "supertonic": self.supertonic}
 
     def available_voices(self):
         voices = {f"silero:{name}" for name in SILERO_SPEAKERS
@@ -209,23 +272,27 @@ class LocalSpeech:
         if os.name == "nt":
             voices.add("windows")
         voices.update(self.supertonic.available_voices())
+        voices.update(self.tera.available_voices())
         return voices
 
     def select_voice(self, requested):
         installed = self.available_voices()
-        voice = choose_voice(installed) if requested == "auto" else requested
-        if voice not in installed:
-            raise SpeakerError("Выбранный голос не установлен локально.")
-        if voice.startswith("supertonic:"):
+        while installed:
+            voice = choose_voice(installed) if requested == "auto" else requested
+            if voice not in installed:
+                break
+            engine, _, style = voice.partition(":")
+            if engine not in self.optional_synths:
+                return voice
             try:
-                self.supertonic.speak("Здравствуйте.", voice.removeprefix("supertonic:"))
+                self.optional_synths[engine].speak("Здравствуйте.", style)
+                return voice
             except SpeakerError as error:
-                fallback = choose_voice(installed - {voice})
-                if requested != "auto" or fallback not in installed:
+                if requested != "auto":
                     raise
-                TTS_LOG.warning("%s При запуске выбран голос %s.", error, fallback)
-                return fallback
-        return voice
+                installed.remove(voice)
+                TTS_LOG.warning("%s Пробую резервный голос.", error)
+        raise SpeakerError("Выбранный голос не установлен локально.")
 
     def load_transcriber(self):
         from faster_whisper import WhisperModel
@@ -297,9 +364,10 @@ class LocalSpeech:
         return text
 
     def speak(self, text, voice):
-        if voice.startswith("supertonic:"):
+        engine, _, style = voice.partition(":")
+        if engine in self.optional_synths:
             try:
-                return self.supertonic.speak(text, voice.removeprefix("supertonic:"))
+                return self.optional_synths[engine].speak(text, style)
             except SpeakerError as error:
                 fallback = (DEFAULT_SILERO_VOICE if self.silero.path.is_file()
                             and importlib.util.find_spec("torch") is not None else "windows")
