@@ -5,5 +5,10 @@ ARG TORCH_VERSION=2.15.0+cpu
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgomp1 && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch==${TORCH_VERSION}"
+# ctranslate2 (behind faster-whisper) needs CUDA 12 cuBLAS + cuDNN 9 only when
+# the GPU is passed through. The same image keeps a working CPU path; the libs
+# add ~1 GB and are ignored when device=cpu.
+RUN pip install --no-cache-dir nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.12/site-packages/nvidia/cublas/lib:/usr/local/lib/python3.12/site-packages/nvidia/cudnn/lib
 COPY skynet_voice*.py test_skynet_voice.py prepare_voice_linux.py smoke_voice_core.py ./
 CMD ["python", "skynet_voice.py", "--voice", "silero:kseniya"]

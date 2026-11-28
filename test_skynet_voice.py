@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import os
 import struct
 import unittest
 from contextlib import nullcontext
@@ -8,11 +9,60 @@ from urllib.error import HTTPError
 from uuid import uuid4
 from unittest.mock import AsyncMock, Mock, patch
 
+# Legacy RMS-gate cases below are only meaningful with the Silero gate off.
+os.environ["SKYNET_VAD"] = "off"
+
 from skynet_voice import OPEN_QUESTION_END_FRAMES, CoreClient, CorePhoneCall, Reply, VoiceSession
-from skynet_voice_audio import SpeakerError
-from skynet_voice_dialogue import HELP_QUESTION, WIFI_ADVICE, confirmation_text, help_result_text, spoken_reply
+from skynet_voice_audio import SpeakerError, correct_domain_words, normalise_peak
+from skynet_voice_dialogue import (HELP_QUESTION, WIFI_ADVICE, confirmation_text, confirmation_verdict,
+                                   help_result_text, is_unintelligible_answer, requests_repeat, spoken_reply)
 from skynet_voice_prosody import SkyNetSpeech, phone_ssml
 from skynet_voice_transport import FRAME_BYTES, Utterance
+
+
+class AudioNormalisationTests(unittest.TestCase):
+    def test_isolated_full_scale_click_does_not_block_quiet_speech(self):
+        import numpy as np
+
+        rng = np.random.default_rng(0)
+        speech = rng.normal(0, 0.12, 32000).astype(np.float32)
+        speech[0] = 0.98
+        out = normalise_peak(speech)
+        before = float(np.sqrt(np.mean(speech ** 2)))
+        after = float(np.sqrt(np.mean(out ** 2)))
+        self.assertGreater(after, before * 1.5)
+        self.assertLessEqual(float(np.max(np.abs(out))), 0.98 + 1e-6)
+
+    def test_silence_below_speech_threshold_is_untouched(self):
+        import numpy as np
+
+        quiet = np.full(1000, 0.005, dtype=np.float32)
+        self.assertTrue(np.array_equal(normalise_peak(quiet), quiet))
+
+    def test_loud_recording_is_untouched(self):
+        import numpy as np
+
+        loud = np.full(1000, 0.95, dtype=np.float32)
+        self.assertTrue(np.array_equal(normalise_peak(loud), loud))
+
+    def test_empty_recording_stays_empty(self):
+        import numpy as np
+
+        self.assertEqual(normalise_peak(np.array([], dtype=np.float32)).size, 0)
+
+
+class DomainTranscriptTests(unittest.TestCase):
+    def test_known_non_words_are_corrected(self):
+        self.assertEqual(correct_domain_words("Оплата не зачислилась, платёшь."),
+                         "Оплата не зачислилась, платёж.")
+        self.assertEqual(correct_domain_words("Платёшь прошёл"), "Платёж прошёл")
+        self.assertEqual(correct_domain_words("На ноутбукте и ноутбукс"),
+                         "На ноутбуке и ноутбук")
+        self.assertEqual(correct_domain_words("Аплата"), "Оплата")
+
+    def test_real_words_are_untouched(self):
+        for text in ("Ты платишь вовремя.", "Оплата прошла.", "Ноутбук работает.", ""):
+            self.assertEqual(correct_domain_words(text), text)
 
 
 class CoreBridgeTests(unittest.TestCase):
@@ -63,7 +113,7 @@ class BargeInTests(unittest.IsolatedAsyncioTestCase):
         call = CorePhoneCall(None, None, None, None, "windows", False)
         task = asyncio.create_task(call.prompt_and_capture("", idle_seconds=3, turn_end_frames=5))
         await asyncio.sleep(0)
-        frame = struct.pack("<160h", *([1000] * 160))
+        frame = struct.pack("<160h", *([6000] * 160))
         call.utterance.feed(frame * 6)
         pcm, interrupted = await asyncio.wait_for(task, timeout=1)
         self.assertEqual(pcm, frame * 6)
@@ -72,8 +122,8 @@ class BargeInTests(unittest.IsolatedAsyncioTestCase):
     async def test_open_question_retains_two_parts_separated_by_a_pause(self):
         captured = asyncio.get_running_loop().create_future()
         utterance = Utterance(captured, turn_end_frames=OPEN_QUESTION_END_FRAMES)
-        frame = struct.pack("<160h", *([1000] * 160))
-        gap = bytes(FRAME_BYTES * 70)
+        frame = struct.pack("<160h", *([6000] * 160))
+        gap = bytes(FRAME_BYTES * 15)
         utterance.feed(frame * 10 + gap)
         self.assertFalse(captured.done())
         utterance.feed(frame * 10 + bytes(FRAME_BYTES * OPEN_QUESTION_END_FRAMES))
@@ -92,7 +142,7 @@ class BargeInTests(unittest.IsolatedAsyncioTestCase):
         call.say = play
         captured = asyncio.create_task(call.prompt_and_capture("Тестовое резюме"))
         await asyncio.wait_for(playing.wait(), 1)
-        frame = struct.pack("<160h", *([1000] * 160))
+        frame = struct.pack("<160h", *([6000] * 160))
         call.utterance.feed(frame * 2)
         self.assertTrue(call.output)
         call.utterance.feed(frame)
@@ -102,6 +152,105 @@ class BargeInTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(pcm.startswith(frame * 3))
         self.assertTrue(interrupted)
         call.session.turn.assert_called_once_with("speech.interrupted")
+
+
+class FakeVAD:
+    """Replay one speech probability per 20 ms frame."""
+
+    def __init__(self, probabilities):
+        self.probabilities = list(probabilities)
+        self.last = 0.0
+
+    def feed(self, frame):
+        if self.probabilities:
+            self.last = self.probabilities.pop(0)
+        return [self.last]
+
+
+class VoiceGateTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def frame(amplitude):
+        return struct.pack("<160h", *([amplitude, -amplitude] * 80))
+
+    @staticmethod
+    def spiky(amplitude):
+        # The SIP path adds ~2 full-scale samples to every 20 ms frame.
+        body = [amplitude, -amplitude] * 79
+        return struct.pack("<160h", *(body + [32124, -32124]))
+
+    async def test_idle_line_noise_never_starts_or_extends_capture(self):
+        captured = asyncio.get_running_loop().create_future()
+        utterance = Utterance(captured, idle_seconds=3)
+        # ~2200 RMS is this room's idle line level; it is above the old 300
+        # threshold but must stay below the speech gate.
+        utterance.feed(self.frame(2200) * 160)
+        self.assertTrue(captured.done())
+        self.assertEqual(captured.result(), b"")
+        self.assertEqual(utterance.trailing, 0)
+        self.assertLess(max(utterance.noise, 1), utterance.gate)
+
+    async def test_railed_samples_do_not_turn_noise_into_speech(self):
+        captured = asyncio.get_running_loop().create_future()
+        utterance = Utterance(captured, idle_seconds=2)
+        utterance.feed(self.spiky(2200) * 100)
+        self.assertTrue(captured.done())
+        self.assertEqual(captured.result(), b"")
+
+    async def test_spiky_line_noise_still_ends_turn_at_a_pause(self):
+        captured = asyncio.get_running_loop().create_future()
+        utterance = Utterance(captured, turn_end_frames=5)
+        speech = self.spiky(6000)
+        utterance.feed(self.spiky(2200) * 10 + speech * 5 + self.spiky(2200) * 5)
+        self.assertTrue(captured.done())
+        self.assertIn(speech * 5, captured.result())
+
+    async def test_noise_fluctuating_around_gate_still_ends_turn(self):
+        captured = asyncio.get_running_loop().create_future()
+        utterance = Utterance(captured)
+        # Every tenth idle frame pokes above the gate, so the old
+        # consecutive-quiet-frame counter never reached 60.
+        noisy = self.spiky(2200) * 9 + self.spiky(4400)
+        utterance.feed(noisy * 20 + self.spiky(6000) * 50 + noisy * 100)
+        self.assertTrue(captured.done())
+        self.assertLess(len(captured.result()), 6 * 8000 * 2)
+
+    async def test_speech_above_gate_is_captured_after_idle_noise(self):
+        captured = asyncio.get_running_loop().create_future()
+        utterance = Utterance(captured, turn_end_frames=5)
+        speech = self.frame(6000)
+        utterance.feed(self.frame(2200) * 100 + speech * 5 + bytes(FRAME_BYTES * 5))
+        self.assertTrue(captured.done())
+        self.assertIn(speech * 5, captured.result())
+
+    async def test_silero_vad_rejects_loud_noise_that_passes_the_rms_gate(self):
+        captured = asyncio.get_running_loop().create_future()
+        utterance = Utterance(captured, idle_seconds=3, vad=FakeVAD([0.02] * 200))
+        # 8000 RMS is far above the 3500 gate, but Silero hears no speech.
+        utterance.feed(self.spiky(8000) * 160)
+        self.assertTrue(captured.done())
+        self.assertEqual(captured.result(), b"")
+
+    async def test_silero_vad_captures_quiet_speech_below_the_rms_gate(self):
+        captured = asyncio.get_running_loop().create_future()
+        vad = FakeVAD([0.9] * 30 + [0.02] * 60)
+        utterance = Utterance(captured, turn_end_frames=60, vad=vad)
+        speech = self.frame(500)  # well below the 3500 RMS gate
+        utterance.feed(speech * 30 + bytes(FRAME_BYTES * 40))
+        self.assertTrue(captured.done())
+        self.assertGreaterEqual(captured.result().count(speech), 30)
+        # 30 speech frames + the 400 ms pause that ends the turn.
+        self.assertLessEqual(len(captured.result()), (30 + 25) * FRAME_BYTES)
+
+    async def test_short_pause_inside_a_phrase_does_not_end_the_turn(self):
+        captured = asyncio.get_running_loop().create_future()
+        vad = FakeVAD([0.9] * 10 + [0.02] * 15 + [0.9] * 10 + [0.02] * 60)
+        utterance = Utterance(captured, turn_end_frames=60, vad=vad)
+        speech = self.frame(6000)
+        utterance.feed(speech * 10 + bytes(FRAME_BYTES * 15))
+        self.assertFalse(captured.done())
+        utterance.feed(speech * 10 + bytes(FRAME_BYTES * 40))
+        self.assertTrue(captured.done())
+        self.assertGreaterEqual(captured.result().count(speech), 20)
 
 
 class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
@@ -129,6 +278,35 @@ class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(confirmation_text("Да, давайте."), "Да")
         for phrase in ("Да, давайте, но только на телефоне", "Нет, не передавайте", "Да, давайте?"):
             self.assertEqual(confirmation_text(phrase), phrase)
+
+    def test_stt_fillers_do_not_lose_consent(self):
+        for phrase in ("и да", "Ну да.", "Да, да.", "Ага, всё верно.", "угу да"):
+            self.assertEqual(confirmation_text(phrase), "Да", phrase)
+        for phrase in ("да нет, не передавайте", "да, но только на телефоне", "не да"):
+            self.assertEqual(confirmation_text(phrase), phrase, phrase)
+
+    def test_latin_stt_junk_at_confirmation_is_reasked_locally(self):
+        # "Да" was transcribed as "done."; that is not an answer to Core.
+        for phrase in ("done.", "yes", "OK", "1"):
+            self.assertTrue(is_unintelligible_answer(phrase), phrase)
+        for phrase in ("Да", "и да", "нет", "подождите", "не передавайте"):
+            self.assertFalse(is_unintelligible_answer(phrase), phrase)
+
+    def test_repeat_request_at_confirmation_is_re_told(self):
+        for phrase in ("Повторите, пожалуйста.", "Ещё раз.", "Не поняла.", "Что вы сказали?",
+                       "Не расслышал"):
+            self.assertTrue(requests_repeat(phrase), phrase)
+        for phrase in ("Да", "Нет, не передавайте", "Да, но только на телефоне"):
+            self.assertFalse(requests_repeat(phrase), phrase)
+
+    def test_confirmation_verdict_keeps_consent_corrections_and_junk_apart(self):
+        for phrase in ("Да", "и да", "Ну да.", "Да, да.", "Ага, всё верно.", "угу да"):
+            self.assertEqual(confirmation_verdict(phrase), "consent", phrase)
+        for phrase in ("нет", "Нет, не передавайте", "Да, но только на телефоне",
+                       "Да, на телефоне", "Нет, адрес другой", "Да, давайте?"):
+            self.assertEqual(confirmation_verdict(phrase), "answer", phrase)
+        for phrase in ("done.", "yes", "", "Ааа...", "листу, да", "повторите", "не поняла"):
+            self.assertEqual(confirmation_verdict(phrase), "reask", phrase)
 
     def test_help_accepts_natural_results_and_keeps_qualified_replies(self):
         self.assertEqual(help_result_text("Да, помогло."), "Да")
@@ -159,7 +337,7 @@ class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(third_prompt.kwargs["idle_seconds"], 60)
         call.say.assert_awaited_once_with("Отлично, связь вернулась. Спасибо, что позвонили.")
 
-    async def test_empty_capture_after_playback_waits_silently_for_real_reply(self):
+    async def test_empty_capture_at_confirmation_repeats_the_summary(self):
         for echo in ("", "На ноутбуке не работает интернет."):
             call = CorePhoneCall(None, None, None, Mock(), "windows", False)
             call.session = Mock()
@@ -169,7 +347,8 @@ class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
             call.prompt_and_capture = AsyncMock(side_effect=[(b"\0\0", True), (b"\0\0", False)])
             await call.dialog()
             waiting = call.prompt_and_capture.await_args_list[1]
-            self.assertEqual(waiting.args[0], "")
+            self.assertEqual(waiting.args[0], "На ноутбуке не работает интернет. "
+                             "Передать это в техподдержку?")
             self.assertEqual(waiting.kwargs["idle_seconds"], 8)
             call.session.turn.assert_called_once_with("speech.final", text="Только на телефоне.")
 

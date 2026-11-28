@@ -24,7 +24,15 @@ SPOKEN_CONSENT = frozenset({
 DEVICE_CASES = {
     "телефон": "телефоне", "ноутбук": "ноутбуке", "компьютер": "компьютере",
     "планшет": "планшете", "телевизор": "телевизоре",
-    "два устройства": "двух устройствах", "все устройства": "всех устройствах",
+    "два устройства": "двух устройствах", "оба устройства": "обоих устройствах",
+    "все устройства": "всех устройствах",
+}
+BRIEF_LABELS = {
+    "оплата": "вопрос по оплате",
+    "подключение": "вопрос о подключении",
+    "оборудование": "вопрос об оборудовании",
+    "коммерческое предложение": "коммерческое предложение",
+    "другой вопрос": "другой вопрос",
 }
 SYMPTOMS = {
     "нет доступа в интернет": "не работает интернет",
@@ -38,7 +46,7 @@ STOCK_LINES = {
     "По какому адресу возникает проблема?": "По какому адресу пропала связь?",
     "Какого результата вы ждёте от специалиста?": "Что вам нужно в первую очередь?",
     "Не буду создавать обращение без вашего согласия. Что нужно поправить?":
-        "Что поправить? Я перескажу ещё раз.",
+        "Хорошо, обращение пока не создаю. Что нужно изменить?",
     "Спасибо за обращение. До свидания.": "Спасибо, что позвонили. До свидания.",
 }
 CONFIRM_PREFIX = "Правильно понимаю: "
@@ -55,9 +63,88 @@ def speech_words(text):
     return " ".join(re.sub(r"[,.!…]+", " ", text.casefold().replace("ё", "е")).split())
 
 
+# Spoken consent is often prefixed by a particle ("и да", "ну да") or repeated
+# ("да, да"). Exact matching alone sent a clear "Да" into Core's
+# "Что нужно поправить?" branch, so allow any combination of consent words and
+# harmless particles — but never when a negation is present.
+_CONSENT_WORDS = frozenset({
+    "да", "верно", "правильно", "подтверждаю", "согласен", "согласна",
+    "ага", "угу", "конечно", "именно", "точно",
+    "передай", "передайте", "переводи", "переводите",
+    "соедини", "соедините", "оформляй", "оформляйте", "давай", "давайте",
+})
+_CONSENT_PARTICLES = frozenset({"и", "ну", "э", "эм", "мм", "все", "пожалуйста", "же", "вот",
+                                "спасибо", "благодарю"})
+_NEGATIONS = frozenset({"нет", "не", "неверно", "неправильно", "нельзя", "ни"})
+
+
+def is_spoken_consent(text):
+    words = speech_words(text)
+    if words in SPOKEN_CONSENT:
+        return True
+    tokens = words.split()
+    if not tokens or any(token in _NEGATIONS for token in tokens):
+        return False
+    if not any(token in _CONSENT_WORDS for token in tokens):
+        return False
+    return all(token in _CONSENT_WORDS or token in _CONSENT_PARTICLES for token in tokens)
+
+
+_CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
+_REPEAT_REQUESTS = ("повтори", "еще раз", "не понял", "не поняла", "не расслышал", "не расслышала",
+                    "что вы сказали", "простите", "громче")
+_CONTRAST = frozenset({"но", "только", "кроме", "хотя", "однако", "вместо"})
+# Words that mean the caller is changing the summary rather than answering it.
+# Such replies must reach Core, which can edit the collected details.
+_DETAIL_STEMS = ("телефон", "ноутбук", "компьютер", "планшет", "телевизор", "интернет",
+                 "связ", "вай", "фай", "wifi", "роутер", "адрес", "улиц", "дом", "квартир",
+                 "оплат", "платеж", "платёж", "счет", "счёт", "деньг", "карт", "поддержк",
+                 "оборудован", "подключен", "кабел", "скорост", "сим")
+
+
+def requests_repeat(text):
+    words = speech_words(text)
+    return any(marker in words for marker in _REPEAT_REQUESTS)
+
+
+def is_unintelligible_answer(text):
+    """True when STT returned Latin junk ("done.") for a Russian reply.
+
+    Short answers are the fragile part of the channel: Whisper sometimes emits
+    a Latin word or an empty-looking token instead of «Да». Such a string is
+    neither consent nor refusal, so it must not be forwarded to Core.
+    """
+    return bool(text.strip()) and not _CYRILLIC.search(text)
+
+
+def confirmation_verdict(text):
+    """Classify a spoken answer to the summary: consent, answer, or re-ask.
+
+    The microphone also hears the tail of our own prompt, so a clear «Да» can
+    arrive as «листу, да» or «и да». Consent is accepted only when the words
+    really are consent; a refusal or a correction goes to Core; everything
+    unclear is re-asked with the same summary instead of Core's generic
+    "Что нужно поправить?" branch.
+    """
+    if not text.strip():
+        return "reask"
+    if "?" in text:
+        return "answer"
+    if is_spoken_consent(text):
+        return "consent"
+    if requests_repeat(text):
+        return "reask"
+    words = speech_words(text).split()
+    if any(token in _NEGATIONS or token in _CONTRAST for token in words):
+        return "answer"
+    if any(token.startswith(stem) for token in words for stem in _DETAIL_STEMS):
+        return "answer"
+    return "reask"
+
+
 def confirmation_text(text):
     # Match the entire reply to preserve corrections, refusals and questions.
-    return "Да" if speech_words(text) in SPOKEN_CONSENT else text
+    return "Да" if is_spoken_consent(text) else text
 
 
 def help_result_text(text):
@@ -128,4 +215,10 @@ def spoken_reply(reply, *, troubleshooting_failed=False):
         return f"{lead}{natural} {question}"
     if summary == "разговор с сотрудником" and followup == CONFIRM_QUESTION:
         return "Соединить вас с оператором?"
+    if summary in BRIEF_LABELS:
+        # Do not read a long "Осталось уточнить" question twice; the card keeps
+        # every detail and the specialist can clarify it after the handoff.
+        brief = BRIEF_LABELS[summary]
+        tail = "" if followup == CONFIRM_QUESTION else " Детали уточнит специалист."
+        return f"Поняла. {brief[0].upper() + brief[1:]}. Передать специалисту?{tail}"
     return text

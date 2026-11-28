@@ -6,10 +6,12 @@ import hmac
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import threading
 import time
+from array import array
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
@@ -18,17 +20,20 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from uuid import UUID, uuid4
 
 from skynet_voice_audio import LocalSpeech, SpeakerError
-from skynet_voice_dialogue import (ROUTER_ADVICE, WAIT_REQUESTS, confirmation_text, help_result_text,
+from skynet_voice_dialogue import (ROUTER_ADVICE, WAIT_REQUESTS, confirmation_verdict, help_result_text,
                                    speech_words, spoken_reply, troubleshooting_reply)
 from skynet_voice_prosody import SkyNetSpeech
-from skynet_voice_transport import END_OF_TURN_FRAMES, PhoneCall, Utterance, serve_phone, speak_pcm, wave_input
+from skynet_voice_transport import (END_OF_TURN_FRAMES, MAX_UTTERANCE_SECONDS, VAD_ENABLED, PhoneCall,
+                                    Utterance, frames_for_ms, serve_phone, speak_pcm, wave_input)
+from skynet_voice_vad import load_vad
 
 
 LOG = logging.getLogger(__name__)
 DEPARTMENTS = frozenset({"support", "billing", "sales", "business", "general"})
 ACTIONS = frozenset({"listen", "stop_tts", "handoff_ready", "end"})
 OPEN_QUESTION_STATES = frozenset({"identify_intent", "collect", "choose_priority"})
-OPEN_QUESTION_END_FRAMES = 83  # 1.66 s for a pause inside an address or problem description.
+# 1.66 s by default for a pause inside an address or problem description.
+OPEN_QUESTION_END_FRAMES = frames_for_ms("SKYNET_OPEN_QUESTION_END_MS", 900)
 
 
 def repeated_prompt(text, prompt):
@@ -238,14 +243,26 @@ class CorePhoneCall(PhoneCall):
         playback = asyncio.create_task(self.say(text)) if text else None
 
         # Optional half-duplex mode for local SIP rehearsals.
-        if os.getenv("SKYNET_VOICE_HALF_DUPLEX", "0") == "1":
-            if playback is not None:
-                await playback
-                playback = None
-                LOG.warning("TTS finished; listening for client")
+        guarded = os.getenv("SKYNET_VOICE_HALF_DUPLEX", "0") == "1"
+        if guarded and playback is not None:
+            await playback
+            playback = None
 
         self.utterance = Utterance(captured, on_speech=stop_playback, wait_for_playback=playback is not None,
-                                   idle_seconds=idle_seconds, turn_end_frames=turn_end_frames)
+                                   idle_seconds=idle_seconds, turn_end_frames=turn_end_frames,
+                                   armed=not guarded)
+        if guarded:
+            # Baresip keeps playing for a moment after the last frame is
+            # written. Buffer that window instead of discarding it, so a caller
+            # who answers immediately does not lose the start of the word.
+            try:
+                guard_ms = int(os.getenv("SKYNET_LISTEN_GUARD_MS", "200"))
+            except ValueError:
+                guard_ms = 200
+            if guard_ms > 0:
+                await asyncio.sleep(guard_ms / 1000)
+            self.utterance.arm()
+            LOG.warning("TTS finished; listening for client")
         try:
             if playback is not None:
                 await asyncio.gather(playback, return_exceptions=True)
@@ -261,7 +278,7 @@ class CorePhoneCall(PhoneCall):
                 if done:
                     break
                 now = time.monotonic()
-                limit = idle_seconds + (16 if self.utterance.recording else 0)
+                limit = idle_seconds + (MAX_UTTERANCE_SECONDS if self.utterance.recording else 0)
                 if now - started_at >= limit or self.utterance.trailing_silence_elapsed(now):
                     self.utterance.finish()
             return captured.result(), interrupted.is_set()
@@ -276,6 +293,9 @@ class CorePhoneCall(PhoneCall):
             hold_used = False
             quiet_retry = None
             last_prompt = ""
+            reask_prompt = None
+            reask_for = None
+            reask_used = 0
             troubleshooting_failed = False
             troubleshooting_worked = False
             for _ in range(24):
@@ -288,6 +308,13 @@ class CorePhoneCall(PhoneCall):
                             self.session.mark_announced()
                     return
                 prompt = spoken_reply(reply, troubleshooting_failed=troubleshooting_failed) if reply.action == "listen" else ""
+                confirm_prompt = spoken_reply(reply) if reply.confirmation_id else ""
+                if reply.confirmation_id != reask_for:
+                    reask_for = reply.confirmation_id
+                    reask_used = 0
+                if reask_prompt:
+                    prompt = reask_prompt
+                    reask_prompt = None
                 idle = 120 if troubleshooting_reply(reply) and reply.text.startswith(ROUTER_ADVICE) else 8
                 if missed:
                     prompt, idle = "Не расслышала. Повторите, пожалуйста.", 8
@@ -302,16 +329,31 @@ class CorePhoneCall(PhoneCall):
                 pcm, interrupted = await self.prompt_and_capture(prompt, idle_seconds=idle, turn_end_frames=end_frames)
                 text = ""
                 if pcm:
+                    samples = array("h")
+                    samples.frombytes(pcm)
+                    peak = max((abs(value) for value in samples), default=0)
+                    rms = int(math.sqrt(sum(value * value for value in samples) / len(samples))) if samples else 0
+                    hot = sum(1 for value in samples if abs(value) >= 30000)
+                    LOG.warning("AUDIO: %.2fs rms=%d peak=%d hot=%d", len(pcm) / (8000 * 2), rms, peak, hot)
                     try:
                         stt_started = time.perf_counter()
                         text = (await asyncio.to_thread(self.speech.transcribe, wave_input(pcm),
                                                         allow_empty=True)).strip()
-                        LOG.warning("STT: %.2fs", time.perf_counter() - stt_started)
+                        LOG.warning("STT: %.2fs words=%d", time.perf_counter() - stt_started, len(text.split()))
                     except SpeakerError:
                         pass
                 if text and interrupted and repeated_prompt(text, last_prompt):
                     text = ""
                 if not text and pcm and quiet_retry is None:
+                    if reply.confirmation_id and reask_used < 3:
+                        # The caller did answer, but STT returned nothing:
+                        # usually the prompt's own tail covered the short word.
+                        # Re-state the summary instead of a silent window.
+                        reask_used += 1
+                        hint = "" if reask_used == 1 else "Не расслышала. "
+                        reask_prompt = hint + (confirm_prompt or "Передать это обращение специалисту?")
+                        LOG.warning("CONFIRM: empty transcript; re-asking locally (%d)", reask_used)
+                        continue
                     # Echo or a click can look like speech at the end of playback.
                     # Grant a fresh listen window before issuing a spoken reminder.
                     quiet_retry = idle
@@ -323,7 +365,19 @@ class CorePhoneCall(PhoneCall):
                     missed = 0
                     troubleshooting_failed = troubleshooting_worked = False
                     if reply.confirmation_id and not interrupted:
-                        text = confirmation_text(text)
+                        verdict = confirmation_verdict(text)
+                        if verdict == "reask" and reask_used < 3:
+                            # "done." / "yes" / echo fragments instead of a
+                            # clean «Да», or an explicit "повторите": re-state
+                            # the summary here. Core cannot re-tell it and would
+                            # fall back to "что изменить".
+                            reask_used += 1
+                            hint = "" if reask_used == 1 else "Не расслышала. "
+                            reask_prompt = hint + (confirm_prompt or "Передать это обращение специалисту?")
+                            LOG.warning("CONFIRM: %r -> reask (%d)", text, reask_used)
+                            continue
+                        if verdict == "consent":
+                            text = "Да"
                     elif reply.state == "answer_followup":
                         if not hold_used and speech_words(text) in WAIT_REQUESTS:
                             hold_requested = hold_used = True
@@ -450,8 +504,12 @@ def main():
         parser.error("Выбранный голос не установлен локально.")
     try:
         speech.load_transcriber()
+        speech.warmup()
         speech = SkyNetSpeech(speech, voice)
         speak_pcm(speech, "Здравствуйте. Чем помочь?", voice)
+        if VAD_ENABLED:
+            # Pay the ONNX import/session cost at startup, not on the first turn.
+            load_vad()
     except (ImportError, ValueError, RuntimeError, OSError, SpeakerError):
         parser.error("Не удалось загрузить локальное распознавание или озвучку. Проверь модели и зависимости.")
     try:
