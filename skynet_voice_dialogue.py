@@ -51,16 +51,30 @@ STOCK_LINES = {
 }
 CONFIRM_PREFIX = "Правильно понимаю: "
 CONFIRM_QUESTION = "Передать это обращение специалисту?"
+DIAGNOSTIC_FAILED = "Удалённая диагностика не помогла. "
 WIFI_ADVICE = "Если ноутбук или телефон подключён по вай-фаю, выключите вай-фай и включите снова. Затем попробуйте открыть сайт."
 ROUTER_ADVICE = "Если на роутере горит индикатор питания, попробуйте перезапустить его. Я подожду, пока вы проверите связь."
 HELP_QUESTION = " Этого достаточно, чтобы решить ваш вопрос?"
 WAIT_REQUESTS = frozenset({"секунду", "одну секунду", "минуту", "минутку", "подождите", "секундочку",
                            "один момент", "сейчас проверю", "щас проверю", "дайте минуту", "можно минуту",
                            "можно минуту?", "подождите пожалуйста"})
+# A caller who walks to the router says more than one word ("Секунду,
+# проверяю"). Match the wait intent, but not an unrelated "минуту назад".
+WAIT_PATTERN = re.compile(
+    r"^(?:(?:дайте|можно)\s+)?(?:одну\s+)?(?:секунду|секундочку|минуту|минутку|момент)\b"
+    r"(?:\s*,?\s*(?:пожалуйста|проверю|проверяю|подожду|сейчас проверю))?$"
+    r"|^подождите\b"
+    r"|^(?:сейчас|щас)\s+проверю\b"
+)
 
 
 def speech_words(text):
     return " ".join(re.sub(r"[,.!…]+", " ", text.casefold().replace("ё", "е")).split())
+
+
+def is_wait_request(text):
+    words = speech_words(text)
+    return words in WAIT_REQUESTS or bool(WAIT_PATTERN.match(words))
 
 
 # Spoken consent is often prefixed by a particle ("и да", "ну да") or repeated
@@ -159,6 +173,29 @@ def help_result_text(text):
     return text
 
 
+def troubleshoot_result_text(text):
+    """Classify an answer to one diagnostic step without guessing.
+
+    A qualified answer ("помогло, но снова пропало") goes to Core unchanged so
+    it can re-ask instead of closing the issue on a partial result.
+    """
+    words = speech_words(text)
+    if "но" in words.split() or "только" in words.split():
+        return text
+    if any(marker in words for marker in ("не помогло", "не получилось", "не заработало",
+                                          "не сработало", "не изменилось", "так и не",
+                                          "все еще не")):
+        return "Нет"
+    if words.strip(" .!") in {"нет", "нет спасибо"}:
+        return "Нет"
+    if any(marker in words for marker in ("помогло", "получилось", "заработало",
+                                          "теперь работает", "все работает", "связь есть")):
+        return "Да"
+    if words.strip(" .!") in {"да", "ага", "угу", "конечно"}:
+        return "Да"
+    return text
+
+
 def troubleshooting_reply(reply):
     return reply.state == "answer_followup" and reply.text.startswith((WIFI_ADVICE, ROUTER_ADVICE))
 
@@ -206,12 +243,13 @@ def spoken_reply(reply, *, troubleshooting_failed=False):
     if not reply.confirmation_id or not text.startswith(CONFIRM_PREFIX) or not text.endswith(CONFIRM_QUESTION):
         return STOCK_LINES.get(text, text)
     summary, separator, followup = text[len(CONFIRM_PREFIX):].partition("? ")
-    if not separator or (followup != CONFIRM_QUESTION and not followup.startswith("Осталось уточнить: ")):
+    failed_diagnostics = followup.startswith(DIAGNOSTIC_FAILED)
+    if not separator or (followup != CONFIRM_QUESTION and not followup.startswith("Осталось уточнить: ") and not failed_diagnostics):
         return text
     natural = technical_summary(summary)
     if natural:
         question = followup.removesuffix(CONFIRM_QUESTION) + "Передать это в техподдержку?"
-        lead = "Поняла. " if troubleshooting_failed else ""
+        lead = "Поняла. " if troubleshooting_failed or failed_diagnostics else ""
         return f"{lead}{natural} {question}"
     if summary == "разговор с сотрудником" and followup == CONFIRM_QUESTION:
         return "Соединить вас с оператором?"

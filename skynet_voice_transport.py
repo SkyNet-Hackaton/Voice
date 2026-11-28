@@ -45,6 +45,10 @@ ENDPOINT_CONFIRM = frames_for_ms("SKYNET_ENDPOINT_CONFIRM_MS", 100)
 VAD_ENABLED = os.getenv("SKYNET_VAD", "1").lower() not in {"0", "off", "false", "no"}
 VAD_START = float(os.getenv("SKYNET_VAD_START", "0.5"))
 VAD_END = float(os.getenv("SKYNET_VAD_END", "0.35"))
+# Interrupting our own prompt: an echo of the speakers or a click must not cut
+# it, so barge-in needs sustained, confident speech.
+BARGEIN_VAD = float(os.getenv("SKYNET_BARGEIN_VAD", "0.7"))
+BARGEIN_FRAMES = frames_for_ms("SKYNET_BARGEIN_MIN_MS", 350)
 # Safety cap; the demo asks for one short thought per turn, so 8 s is plenty
 # and a missed pause costs 8 s instead of 16 s.
 MAX_UTTERANCE_FRAMES = frames_for_ms("SKYNET_MAX_UTTERANCE_MS", 8000)
@@ -98,7 +102,7 @@ class Utterance:
         self.wait_limit = idle_seconds / FRAME_SECONDS
         self.turn_end_frames = turn_end_frames
         self.voiced_frames = 0
-        self.lead = deque(maxlen=10)
+        self.lead = deque(maxlen=max(10, BARGEIN_FRAMES + 5))
         self.recording = bytearray()
         self.trailing = 0
         self.waiting = 0
@@ -166,8 +170,16 @@ class Utterance:
         else:
             voiced = not railed and level >= self.gate
         if not self.recording:
-            self.voiced_frames = self.voiced_frames + 1 if voiced else 0
-            if self.voiced_frames < 3:
+            if self.wait_for_playback:
+                # Our prompt is still playing; require sustained speech so the
+                # speakers' echo does not interrupt it.
+                strong = voiced if self.vad is None else voiced and self.probability >= BARGEIN_VAD
+                self.voiced_frames = self.voiced_frames + 1 if strong else 0
+                start_frames = BARGEIN_FRAMES
+            else:
+                self.voiced_frames = self.voiced_frames + 1 if voiced else 0
+                start_frames = 3
+            if self.voiced_frames < start_frames:
                 self.lead.append(frame)
                 self.waiting += 1
                 if not self.wait_for_playback and self.waiting >= self.wait_limit:

@@ -25,6 +25,9 @@ services:
       # Pause that ends a turn. Lower is faster but may cut a thinking pause.
       SKYNET_END_OF_TURN_MS: ${SKYNET_END_OF_TURN_MS:-1200}
       SKYNET_OPEN_QUESTION_END_MS: ${SKYNET_OPEN_QUESTION_END_MS:-900}
+      # Safety cap for one spoken turn. Long explanations with a pause used to
+      # be cut at 8 s; 16 s leaves room for a full sentence.
+      SKYNET_MAX_UTTERANCE_MS: ${SKYNET_MAX_UTTERANCE_MS:-8000}
       # Frame RMS above which a frame counts as voice. Must stay above idle
       # line noise (~2200 here) and below speech (>4300 at 60% mic gain).
       SKYNET_SPEECH_RMS: ${SKYNET_SPEECH_RMS:-3500}
@@ -39,6 +42,10 @@ services:
       SKYNET_ENDPOINT_CONFIRM_MS: ${SKYNET_ENDPOINT_CONFIRM_MS:-100}
       # Half-duplex only: skip the speaker tail just after playback.
       SKYNET_LISTEN_GUARD_MS: ${SKYNET_LISTEN_GUARD_MS:-200}
+      # Full-duplex barge-in: an echo of our own prompt must not cut it, so a
+      # caller has to speak for this long with a confident VAD score.
+      SKYNET_BARGEIN_MIN_MS: ${SKYNET_BARGEIN_MIN_MS:-350}
+      SKYNET_BARGEIN_VAD: ${SKYNET_BARGEIN_VAD:-0.7}
     command: ["python", "skynet_voice.py", "--core-url", "http://127.0.0.1:${CORE_PORT:-8000}", "--audio-host", "127.0.0.1", "--pbx-host", "127.0.0.1", "--voice", "silero:kseniya"]
     volumes:
       - voice-models:/models

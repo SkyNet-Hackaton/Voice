@@ -13,6 +13,7 @@ import threading
 import time
 from array import array
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -20,8 +21,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from uuid import UUID, uuid4
 
 from skynet_voice_audio import LocalSpeech, SpeakerError
-from skynet_voice_dialogue import (ROUTER_ADVICE, WAIT_REQUESTS, confirmation_verdict, help_result_text,
-                                   speech_words, spoken_reply, troubleshooting_reply)
+from skynet_voice_dialogue import (ROUTER_ADVICE, confirmation_verdict, help_result_text, is_wait_request,
+                                   speech_words, spoken_reply, troubleshoot_result_text, troubleshooting_reply)
 from skynet_voice_prosody import SkyNetSpeech
 from skynet_voice_transport import (END_OF_TURN_FRAMES, MAX_UTTERANCE_SECONDS, VAD_ENABLED, PhoneCall,
                                     Utterance, frames_for_ms, serve_phone, speak_pcm, wave_input)
@@ -31,17 +32,43 @@ from skynet_voice_vad import load_vad
 LOG = logging.getLogger(__name__)
 DEPARTMENTS = frozenset({"support", "billing", "sales", "business", "general"})
 ACTIONS = frozenset({"listen", "stop_tts", "handoff_ready", "end"})
-OPEN_QUESTION_STATES = frozenset({"identify_intent", "collect", "choose_priority"})
+OPEN_QUESTION_STATES = frozenset({"identify_intent", "collect", "choose_priority", "troubleshoot"})
 # 1.66 s by default for a pause inside an address or problem description.
 OPEN_QUESTION_END_FRAMES = frames_for_ms("SKYNET_OPEN_QUESTION_END_MS", 900)
 
 
+def _same_spoken_word(left, right):
+    if left == right:
+        return True
+    if min(len(left), len(right)) < 5:
+        return False
+    stem = 0
+    for a, b in zip(left, right):
+        if a != b:
+            break
+        stem += 1
+    if stem >= 5:
+        return True
+    return SequenceMatcher(None, left, right).ratio() >= 0.7
+
+
 def repeated_prompt(text, prompt):
+    """Detect an utterance that is just a fragment of our own prompt.
+
+    Barge-in without echo cancellation means the microphone hears the
+    assistant. The fragment is often short and mangled by STT ("отключайтесь"
+    for "отключитесь"), so compare word stems, not exact strings.
+    """
     words = re.findall(r"[\w]+", speech_words(text))
     spoken = re.findall(r"[\w]+", speech_words(prompt))
-    if len(words) < 4 or not spoken:
+    if not words or len(words) > len(spoken):
         return False
-    return any(words == spoken[start:start + len(words)] for start in range(len(spoken) - len(words) + 1))
+    # A genuine "да"/"нет" can coincide with a word in the prompt; only long
+    # single words are distinctive enough to call echo.
+    if len(words) == 1 and len(words[0]) < 6:
+        return False
+    return any(all(_same_spoken_word(word, spoken[start + offset]) for offset, word in enumerate(words))
+               for start in range(len(spoken) - len(words) + 1))
 PRIVATE_NETWORKS = tuple(map(ipaddress.ip_network, (
     "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7",
 )))
@@ -269,6 +296,7 @@ class CorePhoneCall(PhoneCall):
                 self.utterance.wait_for_playback = False
                 self.utterance.waiting = 0
                 if interrupted.is_set():
+                    LOG.warning("BARGE-IN: prompt cut by speech (echo check below)")
                     await asyncio.to_thread(self.session.turn, "speech.interrupted")
                 else:
                     playback.result()
@@ -315,7 +343,10 @@ class CorePhoneCall(PhoneCall):
                 if reask_prompt:
                     prompt = reask_prompt
                     reask_prompt = None
-                idle = 120 if troubleshooting_reply(reply) and reply.text.startswith(ROUTER_ADVICE) else 8
+                if reply.state == "troubleshoot":
+                    idle = 120 if "роутер" in reply.text.casefold() else 60
+                else:
+                    idle = 120 if troubleshooting_reply(reply) and reply.text.startswith(ROUTER_ADVICE) else 8
                 if missed:
                     prompt, idle = "Не расслышала. Повторите, пожалуйста.", 8
                 if hold_requested:
@@ -379,13 +410,19 @@ class CorePhoneCall(PhoneCall):
                         if verdict == "consent":
                             text = "Да"
                     elif reply.state == "answer_followup":
-                        if not hold_used and speech_words(text) in WAIT_REQUESTS:
+                        if not hold_used and is_wait_request(text):
                             hold_requested = hold_used = True
                             continue
                         text = help_result_text(text)
                         if troubleshooting_reply(reply):
                             troubleshooting_failed = speech_words(text) == "нет"
                             troubleshooting_worked = speech_words(text) == "да"
+                    elif reply.state == "troubleshoot":
+                        if not hold_used and is_wait_request(text):
+                            hold_requested = hold_used = True
+                            continue
+                        text = troubleshoot_result_text(text)
+                        troubleshooting_worked = speech_words(text) == "да"
                     core_started = time.perf_counter()
                     reply = await asyncio.to_thread(self.session.turn, "speech.final", text=text[:4000])
                     LOG.warning("CORE: %.2fs state=%s action=%s", time.perf_counter() - core_started, reply.state, reply.action)

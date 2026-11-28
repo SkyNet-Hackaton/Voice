@@ -12,12 +12,14 @@ from unittest.mock import AsyncMock, Mock, patch
 # Legacy RMS-gate cases below are only meaningful with the Silero gate off.
 os.environ["SKYNET_VAD"] = "off"
 
-from skynet_voice import OPEN_QUESTION_END_FRAMES, CoreClient, CorePhoneCall, Reply, VoiceSession
+from skynet_voice import (OPEN_QUESTION_END_FRAMES, CoreClient, CorePhoneCall, Reply, VoiceSession,
+                          repeated_prompt)
 from skynet_voice_audio import SpeakerError, correct_domain_words, normalise_peak
 from skynet_voice_dialogue import (HELP_QUESTION, WIFI_ADVICE, confirmation_text, confirmation_verdict,
-                                   help_result_text, is_unintelligible_answer, requests_repeat, spoken_reply)
+                                   help_result_text, is_unintelligible_answer, is_wait_request, requests_repeat,
+                                   spoken_reply, troubleshoot_result_text)
 from skynet_voice_prosody import SkyNetSpeech, phone_ssml
-from skynet_voice_transport import FRAME_BYTES, Utterance
+from skynet_voice_transport import BARGEIN_FRAMES, FRAME_BYTES, Utterance
 
 
 class AudioNormalisationTests(unittest.TestCase):
@@ -129,7 +131,7 @@ class BargeInTests(unittest.IsolatedAsyncioTestCase):
         utterance.feed(frame * 10 + bytes(FRAME_BYTES * OPEN_QUESTION_END_FRAMES))
         self.assertTrue((await captured).startswith(frame * 10 + gap + frame * 10))
 
-    async def test_three_voiced_frames_stop_playback_keep_audio_and_notify_core(self):
+    async def test_barge_in_needs_sustained_speech(self):
         call = CorePhoneCall(None, None, None, None, "windows", False)
         call.session = Mock()
         playing = asyncio.Event()
@@ -143,15 +145,42 @@ class BargeInTests(unittest.IsolatedAsyncioTestCase):
         captured = asyncio.create_task(call.prompt_and_capture("Тестовое резюме"))
         await asyncio.wait_for(playing.wait(), 1)
         frame = struct.pack("<160h", *([6000] * 160))
+        # An echo of the prompt (a couple of loud frames) must not cut it.
         call.utterance.feed(frame * 2)
+        self.assertTrue(call.output)
+        call.utterance.feed(frame * (BARGEIN_FRAMES - 3))
         self.assertTrue(call.output)
         call.utterance.feed(frame)
         self.assertFalse(call.output)
         call.utterance.feed(bytes(FRAME_BYTES * 60))
         pcm, interrupted = await asyncio.wait_for(captured, 1)
-        self.assertTrue(pcm.startswith(frame * 3))
+        self.assertTrue(pcm.startswith(frame * BARGEIN_FRAMES))
         self.assertTrue(interrupted)
         call.session.turn.assert_called_once_with("speech.interrupted")
+
+
+class EchoFragmentTests(unittest.TestCase):
+    STEP = ("Отключитесь от вашей сети и подключитесь к ней заново. Получилось?")
+
+    def test_stt_mangled_prompt_tail_is_treated_as_echo(self):
+        cases = (
+            ("подключение.", self.STEP),
+            ("отключайтесь.", self.STEP),
+            ("или нет.", "Повторите, пожалуйста: получилось или нет?"),
+            ("загрузитель.", "Перезагрузите устройство. Получилось?"),
+        )
+        for fragment, prompt in cases:
+            self.assertTrue(repeated_prompt(fragment, prompt), fragment)
+
+    def test_real_short_answers_are_not_echo(self):
+        for answer in ("Не помогло.", "Нет.", "Помогло.", "Уже работает.", "Да."):
+            self.assertFalse(repeated_prompt(answer, self.STEP), answer)
+        # "нет" exists in the re-ask prompt, but a one-word "Нет" is a real
+        # answer; only long mangled fragments are treated as echo.
+        self.assertFalse(repeated_prompt("Нет.", "Повторите, пожалуйста: получилось или нет?"))
+
+    def test_word_from_another_prompt_is_not_echo(self):
+        self.assertFalse(repeated_prompt("Перезагрузил.", self.STEP))
 
 
 class FakeVAD:
@@ -313,6 +342,29 @@ class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(help_result_text("Нет, не помогло."), "Нет")
         self.assertEqual(help_result_text("Помогло, но связь снова пропала."), "Помогло, но связь снова пропала.")
 
+    def test_troubleshoot_answers_are_normalized_and_qualified_replies_kept(self):
+        for phrase in ("Да, помогло.", "Получилось", "Заработало, спасибо", "Теперь работает", "ага"):
+            self.assertEqual(troubleshoot_result_text(phrase), "Да", phrase)
+        for phrase in ("Нет, не помогло.", "Не получилось", "Всё ещё не работает", "Не сработало", "нет"):
+            self.assertEqual(troubleshoot_result_text(phrase), "Нет", phrase)
+        qualified = "Помогло, но связь снова пропала."
+        self.assertEqual(troubleshoot_result_text(qualified), qualified)
+
+    def test_wait_request_accepts_a_natural_checking_phrase(self):
+        for phrase in ("Секунду", "Секунду, проверяю", "Подождите, пожалуйста",
+                       "Минутку, сейчас проверю", "Дайте минуту"):
+            self.assertTrue(is_wait_request(phrase), phrase)
+        for phrase in ("Минуту назад всё работало", "Не помогло", "Помогло", "Нет"):
+            self.assertFalse(is_wait_request(phrase), phrase)
+
+    def test_failed_diagnostic_note_is_spoken_before_handoff(self):
+        reply = Reply("listen", "Правильно понимаю: нет доступа в интернет; на устройствах — ноутбук? "
+                                "Удалённая диагностика не помогла. Передать это обращение специалисту?",
+                      confirmation_id="c", state="confirm")
+        self.assertEqual(spoken_reply(reply),
+                         "Поняла. На ноутбуке не работает интернет. Удалённая диагностика не помогла. "
+                         "Передать это в техподдержку?")
+
     def test_checks_the_service_outcome_with_a_specific_question(self):
         reply = Reply("listen", WIFI_ADVICE + HELP_QUESTION, state="answer_followup")
         self.assertEqual(spoken_reply(reply), WIFI_ADVICE + " Получилось открыть сайт?")
@@ -336,6 +388,21 @@ class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(third_prompt.args[0], "")
         self.assertEqual(third_prompt.kwargs["idle_seconds"], 60)
         call.say.assert_awaited_once_with("Отлично, связь вернулась. Спасибо, что позвонили.")
+
+    async def test_troubleshoot_turn_maps_result_and_allows_time_to_check(self):
+        call = CorePhoneCall(None, None, None, Mock(), "windows", False)
+        call.session = Mock()
+        call.session.begin.return_value = Reply("listen", "Шаг 1 из 3. Выключите и включите вай-фай. Получилось?",
+                                                state="troubleshoot")
+        call.session.turn.return_value = Reply("end", "")
+        call.speech.transcribe.side_effect = ["Не помогло."]
+        call.prompt_and_capture = AsyncMock(return_value=(b"\0\0", False))
+        call.say = AsyncMock()
+        await call.dialog()
+        call.session.turn.assert_called_once_with("speech.final", text="Нет")
+        first_prompt = call.prompt_and_capture.await_args_list[0]
+        self.assertEqual(first_prompt.kwargs["idle_seconds"], 60)
+        self.assertEqual(first_prompt.kwargs["turn_end_frames"], OPEN_QUESTION_END_FRAMES)
 
     async def test_empty_capture_at_confirmation_repeats_the_summary(self):
         for echo in ("", "На ноутбуке не работает интернет."):
