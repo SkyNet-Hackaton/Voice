@@ -14,7 +14,7 @@ os.environ["SKYNET_VAD"] = "off"
 
 from skynet_voice import (OPEN_QUESTION_END_FRAMES, OPEN_QUESTION_ENDPOINT_FRAMES, CoreClient, CorePhoneCall,
                           Reply, VoiceSession, repeated_prompt)
-from skynet_voice_audio import SpeakerError, correct_domain_words, normalise_peak
+from skynet_voice_audio import LocalSpeech, SpeakerError, choose_voice, correct_domain_words, normalise_peak
 from skynet_voice_dialogue import (HELP_QUESTION, WIFI_ADVICE, confirmation_text, confirmation_verdict,
                                    help_result_text, is_unintelligible_answer, is_wait_request, requests_repeat,
                                    spoken_reply, troubleshoot_result_text)
@@ -463,6 +463,27 @@ class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PhoneProsodyTests(unittest.TestCase):
+    def test_offline_supertonic_is_preferred_when_available(self):
+        self.assertEqual(choose_voice({"silero:xenia", "windows", "supertonic:F2"}), "supertonic:F2")
+        self.assertEqual(choose_voice({"silero:xenia", "windows"}), "silero:xenia")
+
+    def test_supertonic_preflight_exposes_failures_and_runtime_has_fallback(self):
+        speech = LocalSpeech()
+        speech.supertonic = Mock()
+        speech.supertonic.speak.side_effect = SpeakerError("invalid audio")
+        speech.silero = Mock()
+        with patch.object(speech, "available_voices", return_value={"supertonic:F2", "silero:xenia"}):
+            with self.assertRaises(SpeakerError):
+                speech.select_voice("supertonic:F2")
+            with self.assertLogs("voice.tts", "WARNING"):
+                self.assertEqual(speech.select_voice("auto"), "silero:xenia")
+        with patch("skynet_voice_audio.importlib.util.find_spec", return_value=object()):
+            with self.assertLogs("voice.tts", "WARNING"):
+                result = speech.speak("Чем помочь?", "supertonic:F2")
+        speech.supertonic.speak.assert_called_with("Чем помочь?", "F2")
+        speech.silero.speak.assert_called_once_with("Чем помочь?", "xenia")
+        self.assertIs(result, speech.silero.speak.return_value)
+
     def test_recap_and_question_have_separate_prosody(self):
         self.assertEqual(
             phone_ssml("На ноутбуке не работает интернет. Передать это в техподдержку?"),

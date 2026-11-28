@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID, uuid4
 
-from skynet_voice_audio import DEFAULT_SILERO_VOICE, LocalSpeech, SpeakerError
+from skynet_voice_audio import LocalSpeech, SpeakerError
 from skynet_voice_dialogue import (FREQUENT_PHONE_LINES, ROUTER_ADVICE, confirmation_verdict, help_result_text,
                                    is_wait_request, speech_words, spoken_reply, troubleshoot_result_text,
                                    troubleshooting_reply)
@@ -540,12 +540,10 @@ def main():
     except ValueError:
         parser.error("Укажи loopback или внутренний IP Core в --core-url.")
     speech = LocalSpeech()
-    voice = args.voice
-    installed = speech.available_voices()
-    if voice == "auto":
-        voice = DEFAULT_SILERO_VOICE if DEFAULT_SILERO_VOICE in installed else "windows"
-    if voice not in installed:
-        parser.error("Выбранный голос не установлен локально.")
+    try:
+        voice = speech.select_voice(args.voice)
+    except SpeakerError as error:
+        parser.error(str(error))
     try:
         speech.load_transcriber()
         speech.warmup()

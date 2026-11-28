@@ -21,6 +21,9 @@ SILERO_NAME = "v5_6_ru.pt"
 SILERO_SHA256 = "04cc9b1d08ce38bcaa9d02c488d80d3e6806d17f7eaa7c95982f36a3cbf50b2e"
 SILERO_SPEAKERS = ("kseniya", "xenia", "baya", "aidar", "eugene")
 DEFAULT_SILERO_VOICE = "silero:xenia"
+DEFAULT_SUPERTONIC_VOICE = "supertonic:F2"
+SUPERTONIC_STYLES = tuple(f"{gender}{index}" for gender in "FM" for index in range(1, 6))
+TTS_LOG = logging.getLogger("voice.tts")
 # Whisper occasionally invents these phrases from line noise. They are not
 # plausible SkyNet support answers, so drop such segments instead of acting on
 # them. This is a safe guard, not a replacement for VAD or confidence checks.
@@ -89,6 +92,19 @@ class SpeakerError(ValueError):
     pass
 
 
+def choose_voice(installed):
+    return next((voice for voice in (DEFAULT_SUPERTONIC_VOICE, DEFAULT_SILERO_VOICE)
+                 if voice in installed), "windows")
+
+
+def pcm_wave(pcm, rate):
+    data = io.BytesIO()
+    with wave.open(data, "wb") as wav:
+        wav.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        wav.writeframes(pcm)
+    return data.getvalue()
+
+
 def decode_wav(data, sample_rate):
     import av
     import numpy as np
@@ -129,11 +145,52 @@ class Silero:
             if audio.numel() == 0 or not bool(audio.abs().max() > 0.0001):
                 raise SpeakerError("Silero не вернул звук для телефонной линии.")
             pcm = audio.clamp(-1, 1).mul(32767).to(torch.int16).numpy().astype("<i2", copy=False)
-        data = io.BytesIO()
-        with wave.open(data, "wb") as wav:
-            wav.setparams((1, 2, rate, 0, "NONE", "not compressed"))
-            wav.writeframes(pcm.tobytes())
-        return data.getvalue()
+        return pcm_wave(pcm.tobytes(), rate)
+
+
+class Supertonic:
+    REQUIRED = ("duration_predictor.onnx", "text_encoder.onnx", "vector_estimator.onnx",
+                "vocoder.onnx", "tts.json", "unicode_indexer.json")
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.engine = None
+        self.styles = {}
+
+    def available_voices(self):
+        if not self.path.is_dir() or importlib.util.find_spec("supertonic") is None:
+            return set()
+        if not all((self.path / "onnx" / file).is_file() for file in self.REQUIRED):
+            return set()
+        return {f"supertonic:{name}" for name in SUPERTONIC_STYLES
+                if (self.path / "voice_styles" / f"{name}.json").is_file()}
+
+    def speak(self, text, style):
+        import numpy as np
+
+        try:
+            from supertonic import TTS
+
+            with self.lock:
+                if self.engine is None:
+                    self.engine = TTS(model="supertonic-3", model_dir=self.path, auto_download=False,
+                                      intra_op_num_threads=4, inter_op_num_threads=1)
+                if style not in self.styles:
+                    self.styles[style] = self.engine.get_voice_style(style)
+                audio, _ = self.engine.synthesize(
+                    text.replace("*", ""), self.styles[style], lang="ru",
+                    total_steps=8, speed=1.02, silence_duration=0.18,
+                )
+                rate = self.engine.sample_rate
+                samples = audio[0]
+                if not samples.size or not np.isfinite(samples).all() or np.max(np.abs(samples)) < 0.0001:
+                    raise ValueError("Синтезатор вернул пустой звук.")
+                pcm = np.rint(np.clip(samples * 1.35, -0.9, 0.9) * 32767).astype("<i2")
+        except Exception as error:
+            # ONNX Runtime exposes several independent exception types.
+            raise SpeakerError(f"Supertonic не озвучил реплику ({type(error).__name__}).") from error
+        return pcm_wave(pcm.tobytes(), rate)
 
 
 class LocalSpeech:
@@ -143,13 +200,32 @@ class LocalSpeech:
         self.lock = threading.Lock()
         path = Path(os.environ.get("SKYNET_SILERO_MODEL", ROOT / "runtime" / "voices" / SILERO_NAME))
         self.silero = Silero(path)
+        model_dir = Path(os.environ.get("SKYNET_SUPERTONIC_MODEL", ROOT / "runtime" / "supertonic-3"))
+        self.supertonic = Supertonic(model_dir)
 
     def available_voices(self):
         voices = {f"silero:{name}" for name in SILERO_SPEAKERS
                   if self.silero.path.is_file() and importlib.util.find_spec("torch") is not None}
         if os.name == "nt":
             voices.add("windows")
+        voices.update(self.supertonic.available_voices())
         return voices
+
+    def select_voice(self, requested):
+        installed = self.available_voices()
+        voice = choose_voice(installed) if requested == "auto" else requested
+        if voice not in installed:
+            raise SpeakerError("Выбранный голос не установлен локально.")
+        if voice.startswith("supertonic:"):
+            try:
+                self.supertonic.speak("Здравствуйте.", voice.removeprefix("supertonic:"))
+            except SpeakerError as error:
+                fallback = choose_voice(installed - {voice})
+                if requested != "auto" or fallback not in installed:
+                    raise
+                TTS_LOG.warning("%s При запуске выбран голос %s.", error, fallback)
+                return fallback
+        return voice
 
     def load_transcriber(self):
         from faster_whisper import WhisperModel
@@ -221,6 +297,16 @@ class LocalSpeech:
         return text
 
     def speak(self, text, voice):
+        if voice.startswith("supertonic:"):
+            try:
+                return self.supertonic.speak(text, voice.removeprefix("supertonic:"))
+            except SpeakerError as error:
+                fallback = (DEFAULT_SILERO_VOICE if self.silero.path.is_file()
+                            and importlib.util.find_spec("torch") is not None else "windows")
+                if fallback == "windows" and os.name != "nt":
+                    raise
+                TTS_LOG.warning("%s Используется резервная озвучка.", error)
+                return self.speak(text, fallback)
         if voice.startswith("silero:"):
             try:
                 return self.silero.speak(text, voice.removeprefix("silero:"))

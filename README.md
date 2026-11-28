@@ -21,7 +21,7 @@ Invoke-WebRequest -Uri 'https://models.silero.ai/models/tts/ru/v5_6_ru.pt?downlo
 
 Скачай зависимости и модели до работы со звонками. При запуске Voice загружает Whisper только из локального файла или кэша и сверяет SHA-256 модели Silero. Для отдельного хранилища задай `SKYNET_SILERO_MODEL` и `SKYNET_WHISPER_MODEL`. Модели и лицензии описаны в проектах [Silero](https://github.com/snakers4/silero-models) и [Faster Whisper](https://github.com/SYSTRAN/faster-whisper).
 
-По умолчанию отвечает Silero `xenia`. Модель генерирует речь на 24 кГц, Voice преобразует звук в 8 кГц для AudioSocket. Прежний голос доступен при прямом запуске через `--voice silero:kseniya`.
+По умолчанию отвечает Silero `xenia`. Для пробного запуска Supertonic 3 установи `supertonic==1.3.1` в окружение Voice и подготовь [фиксированную ревизию весов и профилей](https://huggingface.co/supertone-oss-archive/supertonic-3/tree/aafc6e32416a594460b32413efc49d7fe4ce6d46) в `runtime/supertonic-3` или в каталоге из `SKYNET_SUPERTONIC_MODEL`. При наличии файлов и зависимости `--voice auto` выбирает `supertonic:F2`. Чтобы выбрать голос явно, передай `--voice supertonic:F2` или `--voice silero:xenia`. Синтез выполняется локально, Voice преобразует звук в 8 кГц для AudioSocket.
 
 ## Подключение к командному Core
 
