@@ -1,0 +1,222 @@
+import asyncio
+import io
+import json
+import struct
+import unittest
+from contextlib import nullcontext
+from urllib.error import HTTPError
+from uuid import uuid4
+from unittest.mock import AsyncMock, Mock, patch
+
+from skynet_voice import OPEN_QUESTION_END_FRAMES, CoreClient, CorePhoneCall, Reply, VoiceSession
+from skynet_voice_audio import SpeakerError
+from skynet_voice_dialogue import HELP_QUESTION, WIFI_ADVICE, confirmation_text, help_result_text, spoken_reply
+from skynet_voice_prosody import SkyNetSpeech, phone_ssml
+from skynet_voice_transport import FRAME_BYTES, Utterance
+
+
+class CoreBridgeTests(unittest.TestCase):
+    def test_retry_reuses_identical_event_and_bearer(self):
+        call_id = str(uuid4())
+        response = io.BytesIO(json.dumps({"call_id": call_id, "action": "listen", "text": "Да"}).encode())
+        with patch("skynet_voice.build_opener") as factory, patch("skynet_voice.time.sleep"):
+            open_url = factory.return_value.open
+            open_url.side_effect = [HTTPError("", 503, "", {}, None), nullcontext(response)]
+            reply = CoreClient("http://127.0.0.1:8000", "Synthetic-test-token").send(
+                call_id, "speech.final", text="Да")
+        first, second = (entry.args[0] for entry in open_url.call_args_list)
+        self.assertEqual(first.data, second.data)
+        self.assertEqual(first.get_header("Authorization"), "Bearer Synthetic-test-token")
+        self.assertEqual(reply, Reply("listen", "Да"))
+
+    def test_external_urls_are_rejected(self):
+        for url in ("http://8.8.8.8:8000", "http://public.example", "file:///tmp", "http://127.0.0.1/path"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                CoreClient(url)
+
+    def test_failed_transfer_resumes_same_call_then_closes_once(self):
+        core = Mock()
+        retry_prompt = Reply("listen", "Ещё раз?")
+        core.send.return_value = retry_prompt
+        session = VoiceSession(core, "synthetic")
+        session.begin()
+        transfer = Reply("handoff_ready", "Передаю", "support", "synthetic-card")
+        session.media_result(transfer)
+        session.finish(media_only=True)
+        self.assertEqual(session.route(), "support|synthetic-card|0")
+        session.mark_announced()
+        self.assertEqual(session.route(), "support|synthetic-card|1")
+        self.assertFalse(session.handoff_result(True, "other-card"))
+        self.assertTrue(session.handoff_result(False, "synthetic-card"))
+        self.assertEqual(session.begin(), retry_prompt)
+        session.media_result(transfer)
+        self.assertEqual(session.route(), "support|synthetic-card|0")
+        self.assertTrue(session.handoff_result(True, "synthetic-card"))
+        session.finish()
+        session.finish()
+        events = [call.args[1] for call in core.send.call_args_list]
+        self.assertEqual(events, ["call.started", "handoff.failed", "handoff.connected", "call.ended"])
+
+
+class BargeInTests(unittest.IsolatedAsyncioTestCase):
+    async def test_silence_when_phone_stops_sending_packets_ends_turn(self):
+        call = CorePhoneCall(None, None, None, None, "windows", False)
+        task = asyncio.create_task(call.prompt_and_capture("", idle_seconds=3, turn_end_frames=5))
+        await asyncio.sleep(0)
+        frame = struct.pack("<160h", *([1000] * 160))
+        call.utterance.feed(frame * 6)
+        pcm, interrupted = await asyncio.wait_for(task, timeout=1)
+        self.assertEqual(pcm, frame * 6)
+        self.assertFalse(interrupted)
+
+    async def test_open_question_retains_two_parts_separated_by_a_pause(self):
+        captured = asyncio.get_running_loop().create_future()
+        utterance = Utterance(captured, turn_end_frames=OPEN_QUESTION_END_FRAMES)
+        frame = struct.pack("<160h", *([1000] * 160))
+        gap = bytes(FRAME_BYTES * 70)
+        utterance.feed(frame * 10 + gap)
+        self.assertFalse(captured.done())
+        utterance.feed(frame * 10 + bytes(FRAME_BYTES * OPEN_QUESTION_END_FRAMES))
+        self.assertTrue((await captured).startswith(frame * 10 + gap + frame * 10))
+
+    async def test_three_voiced_frames_stop_playback_keep_audio_and_notify_core(self):
+        call = CorePhoneCall(None, None, None, None, "windows", False)
+        call.session = Mock()
+        playing = asyncio.Event()
+
+        async def play(_):
+            call.output = memoryview(bytes(FRAME_BYTES * 50))
+            playing.set()
+            await asyncio.Event().wait()
+
+        call.say = play
+        captured = asyncio.create_task(call.prompt_and_capture("Тестовое резюме"))
+        await asyncio.wait_for(playing.wait(), 1)
+        frame = struct.pack("<160h", *([1000] * 160))
+        call.utterance.feed(frame * 2)
+        self.assertTrue(call.output)
+        call.utterance.feed(frame)
+        self.assertFalse(call.output)
+        call.utterance.feed(bytes(FRAME_BYTES * 60))
+        pcm, interrupted = await asyncio.wait_for(captured, 1)
+        self.assertTrue(pcm.startswith(frame * 3))
+        self.assertTrue(interrupted)
+        call.session.turn.assert_called_once_with("speech.interrupted")
+
+
+class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
+    confirmation = Reply(
+        "listen", "Правильно понимаю: нет доступа в интернет; на устройствах — ноутбук? "
+        "Передать это обращение специалисту?", confirmation_id="confirmation",
+    )
+
+    def test_laptop_summary_has_one_clear_question(self):
+        self.assertEqual(spoken_reply(self.confirmation),
+                         "На ноутбуке не работает интернет. Передать это в техподдержку?")
+
+    def test_summary_keeps_multiple_devices_and_payment(self):
+        reply = Reply("listen", "Правильно понимаю: нет доступа в интернет; на устройствах — телефон, ноутбук; "
+                      "по вашим словам, платёж зачислен? Передать это обращение специалисту?",
+                      confirmation_id="confirmation")
+        self.assertEqual(spoken_reply(reply), "На телефоне и ноутбуке не работает интернет. "
+                         "Вы сказали, что платёж зачислен. Передать это в техподдержку?")
+
+    def test_summary_with_unfamiliar_details_is_preserved(self):
+        text = "Правильно понимаю: нет доступа в интернет; на устройствах — новый роутер? Передать это обращение специалисту?"
+        self.assertEqual(spoken_reply(Reply("listen", text, confirmation_id="confirmation")), text)
+
+    def test_consent_variants_do_not_swallow_corrections_or_questions(self):
+        self.assertEqual(confirmation_text("Да, давайте."), "Да")
+        for phrase in ("Да, давайте, но только на телефоне", "Нет, не передавайте", "Да, давайте?"):
+            self.assertEqual(confirmation_text(phrase), phrase)
+
+    def test_help_accepts_natural_results_and_keeps_qualified_replies(self):
+        self.assertEqual(help_result_text("Да, помогло."), "Да")
+        self.assertEqual(help_result_text("Нет, не помогло."), "Нет")
+        self.assertEqual(help_result_text("Помогло, но связь снова пропала."), "Помогло, но связь снова пропала.")
+
+    def test_checks_the_service_outcome_with_a_specific_question(self):
+        reply = Reply("listen", WIFI_ADVICE + HELP_QUESTION, state="answer_followup")
+        self.assertEqual(spoken_reply(reply), WIFI_ADVICE + " Получилось открыть сайт?")
+        self.assertEqual(spoken_reply(self.confirmation, troubleshooting_failed=True),
+                         "Поняла. На ноутбуке не работает интернет. Передать это в техподдержку?")
+
+    async def test_wait_request_keeps_the_same_problem_open(self):
+        call = CorePhoneCall(None, None, None, Mock(), "windows", False)
+        call.session = Mock()
+        call.session.begin.return_value = Reply("listen", WIFI_ADVICE + HELP_QUESTION, state="answer_followup")
+        call.session.turn.return_value = Reply("end", "До свидания.")
+        call.speech.transcribe.side_effect = ["Сейчас проверю.", "", "Да, помогло."]
+        call.prompt_and_capture = AsyncMock(return_value=(b"\0\0", False))
+        call.say = AsyncMock()
+        await call.dialog()
+        call.session.turn.assert_called_once_with("speech.final", text="Да")
+        second_prompt = call.prompt_and_capture.await_args_list[1]
+        self.assertEqual(second_prompt.args[0], "Конечно, я подожду.")
+        self.assertEqual(second_prompt.kwargs["idle_seconds"], 60)
+        third_prompt = call.prompt_and_capture.await_args_list[2]
+        self.assertEqual(third_prompt.args[0], "")
+        self.assertEqual(third_prompt.kwargs["idle_seconds"], 60)
+        call.say.assert_awaited_once_with("Отлично, связь вернулась. Спасибо, что позвонили.")
+
+    async def test_empty_capture_after_playback_waits_silently_for_real_reply(self):
+        for echo in ("", "На ноутбуке не работает интернет."):
+            call = CorePhoneCall(None, None, None, Mock(), "windows", False)
+            call.session = Mock()
+            call.session.begin.return_value = self.confirmation
+            call.session.turn.return_value = Reply("end", "")
+            call.speech.transcribe.side_effect = [echo, "Только на телефоне."]
+            call.prompt_and_capture = AsyncMock(side_effect=[(b"\0\0", True), (b"\0\0", False)])
+            await call.dialog()
+            waiting = call.prompt_and_capture.await_args_list[1]
+            self.assertEqual(waiting.args[0], "")
+            self.assertEqual(waiting.kwargs["idle_seconds"], 8)
+            call.session.turn.assert_called_once_with("speech.final", text="Только на телефоне.")
+
+    async def test_failed_handoff_speech_leaves_announcement_for_pbx(self):
+        call = CorePhoneCall(None, None, None, Mock(), "windows", False)
+        call.session = Mock()
+        transfer = Reply("handoff_ready", "Сейчас соединю.", "support", "card")
+        call.session.begin.return_value = transfer
+        call.say = AsyncMock(side_effect=SpeakerError("synthetic error"))
+        with self.assertLogs("skynet_voice", level="WARNING"):
+            await call.dialog()
+        call.session.media_result.assert_called_once_with(transfer)
+        call.session.mark_announced.assert_not_called()
+
+    async def test_consent_only_applies_to_an_uninterrupted_confirmation(self):
+        for reply, captured, expected in (
+            (self.confirmation, [(b"\0\0", False)], "Да"),
+            (self.confirmation, [(b"\0\0", True)], "Да, давайте"),
+            (self.confirmation, [(b"", False), (b"\0\0", False)], "Да"),
+            (self.confirmation, [(b"", True), (b"\0\0", False)], "Да, давайте"),
+            (Reply("listen", "Как помочь?"), [(b"\0\0", False)], "Да, давайте"),
+        ):
+            with self.subTest(reply=reply, captured=captured):
+                call = CorePhoneCall(None, None, None, Mock(), "windows", False)
+                call.speech.transcribe.return_value = "Да, давайте"
+                call.session = Mock()
+                call.session.begin.return_value = reply
+                call.session.turn.return_value = Reply("end", "")
+                call.prompt_and_capture = AsyncMock(side_effect=captured)
+                await call.dialog()
+                call.session.turn.assert_called_once_with("speech.final", text=expected)
+
+
+class PhoneProsodyTests(unittest.TestCase):
+    def test_recap_and_question_have_separate_prosody(self):
+        self.assertEqual(
+            phone_ssml("На ноутбуке не работает интернет. Передать это в техподдержку?"),
+            '<speak>На ноутбуке не работает интернет.<break time="220ms"/> '
+            '<prosody rate="95%">*Передать* это в техподдержку?</prosody></speak>',
+        )
+
+    def test_arbitrary_reply_text_cannot_insert_markup(self):
+        self.assertEqual(phone_ssml("Тариф <быстрый> & *выгодный*."),
+                         "<speak>Тариф &lt;быстрый&gt; &amp; выгодный.</speak>")
+
+    def test_other_synthesizers_receive_plain_text(self):
+        speech = Mock()
+        wrapper = SkyNetSpeech(speech, "windows")
+        self.assertIs(wrapper.speak("Чем помочь?", "windows"), speech.speak.return_value)
+        speech.speak.assert_called_once_with("Чем помочь?", "windows")

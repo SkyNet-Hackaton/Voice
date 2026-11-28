@@ -1,0 +1,12 @@
+/.venv/
+/runtime/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.sqlite3*
+*.log
+*.wav
+*.mp3
+*.onnx
+*.pt
