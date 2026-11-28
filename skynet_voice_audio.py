@@ -14,7 +14,7 @@ import wave
 from itertools import chain
 from pathlib import Path
 
-from skynet_voice_intonation import QUESTION_ACCENTS, has_speech, shape_question, split_question
+from skynet_voice_intonation import QUESTION_ACCENTS, has_speech, shape_voice, split_question
 
 
 LOGGER = logging.getLogger("voice.stt")
@@ -219,6 +219,16 @@ class TeraSpeech:
     def _generate(self, text, style):
         return self.backend.generate_speech(self.engine, f"<ru>{text}</ru>", style)
 
+    def _neutralize(self, samples, nucleus=None):
+        if not has_speech(samples):
+            return samples
+        try:
+            adjusted = shape_voice(samples, self.backend.SAMPLE_RATE, nucleus)
+            return adjusted if has_speech(adjusted) else samples
+        except (ImportError, RuntimeError, ValueError) as error:
+            TTS_LOG.warning("Коррекция интонации недоступна (%s).", type(error).__name__)
+            return samples
+
     def _render(self, text, style):
         import numpy as np
 
@@ -226,22 +236,17 @@ class TeraSpeech:
             return self._generate(text, style)
         prefix, question = split_question(text)
         if not question:
-            return self._generate(text, style)
+            return self._neutralize(self._generate(text, style))
         if question not in self.questions:
             original = self._generate(question, style)
             if not has_speech(original):
-                return self._generate(text, style)
-            try:
-                adjusted = shape_question(original, self.backend.SAMPLE_RATE, QUESTION_ACCENTS[question])
-                self.questions[question] = adjusted if has_speech(adjusted) else original
-            except (ImportError, RuntimeError, ValueError) as error:
-                TTS_LOG.warning("Коррекция интонации недоступна (%s).", type(error).__name__)
-                self.questions[question] = original
+                return self._neutralize(self._generate(text, style))
+            self.questions[question] = self._neutralize(original, QUESTION_ACCENTS[question])
         question_audio = self.questions[question]
         if not prefix:
             return question_audio
         pause = np.zeros(round(self.backend.SAMPLE_RATE * 0.085), dtype=question_audio.dtype)
-        return np.concatenate((self._generate(prefix, style), pause, question_audio))
+        return np.concatenate((self._neutralize(self._generate(prefix, style)), pause, question_audio))
 
     def available_voices(self):
         if not (self.path / "models" / "sampler_distilled_cfg3_8step.onnx").is_file():

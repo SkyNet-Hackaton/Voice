@@ -23,7 +23,7 @@ Invoke-WebRequest -Uri 'https://models.silero.ai/models/tts/ru/v5_6_ru.pt?downlo
 
 `--voice auto` проверяет локальный TeraTTSv2 `ru_f1`, затем Supertonic 3 `F2` и Silero `xenia`. Для TeraTTS подготовь [фиксированный выпуск](https://huggingface.co/TeraSpace/TeraTTSv2/tree/4c3bf2eb99c148cb657af10bd3bf717befb714c8) в `runtime/tera-assets` или задай `SKYNET_TERA_MODEL`. Нужны проверяемые `teratts*.py` из выпуска, `unicode_indexer.json`, четыре графа в `models/` без графа `sampler_teacher_8step.onnx`, словари `ruaccent/dictionary/` и файлы выбранного профиля в `styles/`. Установи `transformers` и `num2words` и добавь каталог выпуска в `PYTHONPATH`. Для Supertonic установи `supertonic==1.3.1` и подготовь [веса и профили](https://huggingface.co/supertone-oss-archive/supertonic-3/tree/aafc6e32416a594460b32413efc49d7fe4ce6d46) в `runtime/supertonic-3` или задай `SKYNET_SUPERTONIC_MODEL`. Синтез выполняется локально. Voice преобразует звук в 8 кГц для AudioSocket.
 
-Для коррекции интонации пяти стандартных вопросов «да/нет» у `tera:ru_f1` установи `praat-parselmouth==0.4.7` в окружение Voice. При повторе вопроса Voice использует готовое аудио. Открытые вопросы озвучивает TeraTTS.
+Для сдержанной озвучки `tera:ru_f1` установи `praat-parselmouth==0.4.7` в окружение Voice. Voice снижает высоту тона и чуть сужает её диапазон. В пяти стандартных вопросах «да/нет» сохраняет подъём на ударном слоге и спад после него. При повторе стандартного вопроса Voice использует готовое аудио.
 
 ## Подключение к командному Core
 
