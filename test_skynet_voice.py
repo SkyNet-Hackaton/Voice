@@ -15,6 +15,7 @@ os.environ["SKYNET_VAD"] = "off"
 from skynet_voice import (OPEN_QUESTION_END_FRAMES, OPEN_QUESTION_ENDPOINT_FRAMES, CoreClient, CorePhoneCall,
                           Reply, VoiceSession, repeated_prompt)
 from skynet_voice_audio import LocalSpeech, SpeakerError, choose_voice, correct_domain_words, normalise_peak
+from skynet_voice_intonation import split_question
 from skynet_voice_dialogue import (HELP_QUESTION, WIFI_ADVICE, confirmation_text, confirmation_verdict,
                                    help_result_text, is_unintelligible_answer, is_wait_request, requests_repeat,
                                    spoken_reply, troubleshoot_result_text)
@@ -463,6 +464,14 @@ class SpokenDialogueTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PhoneProsodyTests(unittest.TestCase):
+    def test_only_known_yes_no_question_can_be_split_from_recap(self):
+        question = "Соединить вас с техподдержкой?"
+        prefix = "На ноутбуке не работает интернет."
+        self.assertEqual(split_question(question), ("", question))
+        self.assertEqual(split_question(f"{prefix} {question}"), (prefix, question))
+        for text in ("Чем могу помочь?", "Попросить: " + question, question[:-1] + "."):
+            self.assertEqual(split_question(text), (text, ""))
+
     def test_auto_prefers_local_russian_voice_then_existing_engines(self):
         self.assertEqual(choose_voice({"tera:ru_f1", "supertonic:F2", "silero:xenia"}), "tera:ru_f1")
         self.assertEqual(choose_voice({"silero:xenia", "windows", "supertonic:F2"}), "supertonic:F2")

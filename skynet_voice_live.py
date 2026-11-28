@@ -192,7 +192,8 @@ def start(open_phone):
     voice_env = {**os.environ, "CORE_TOKEN_VOICE": data["CORE_TOKEN_VOICE"],
                  "SKYNET_VOICE_PBX_TOKEN": data["SKYNET_VOICE_PBX_TOKEN"], "PYTHONPATH": os.pathsep.join(
                      str(ROOT / "runtime" / folder)
-                     for folder in ("tera-deps", "skynet-deps", "silero-deps", "supertonic-deps", "tera-assets"))}
+                     for folder in ("tera-deps", "tera-intonation-deps", "skynet-deps", "silero-deps",
+                                    "supertonic-deps", "tera-assets"))}
     if not core_ready():
         if local_port_open(CORE_PORT):
             raise RuntimeError(f"Порт Core {CORE_PORT} занят другим сервисом")
