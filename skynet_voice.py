@@ -34,9 +34,9 @@ LOG = logging.getLogger(__name__)
 DEPARTMENTS = frozenset({"support", "billing", "sales", "business", "general"})
 ACTIONS = frozenset({"listen", "stop_tts", "handoff_ready", "end"})
 OPEN_QUESTION_STATES = frozenset({"identify_intent", "collect", "choose_priority", "troubleshoot"})
-OPEN_QUESTION_END_FRAMES = frames_for_ms("SKYNET_OPEN_QUESTION_END_MS", 1200)
+OPEN_QUESTION_END_FRAMES = frames_for_ms("SKYNET_OPEN_QUESTION_END_MS", 1660)
 # Leave room between clauses while collecting facts. Confirmation stays quick.
-OPEN_QUESTION_ENDPOINT_FRAMES = max(ENDPOINT_FRAMES, frames_for_ms("SKYNET_OPEN_QUESTION_ENDPOINT_MS", 1000))
+OPEN_QUESTION_ENDPOINT_FRAMES = max(ENDPOINT_FRAMES, frames_for_ms("SKYNET_OPEN_QUESTION_ENDPOINT_MS", 1600))
 
 
 def _same_spoken_word(left, right):

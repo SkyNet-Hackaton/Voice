@@ -1,5 +1,6 @@
 **
 !requirements.txt
+!requirements-tera.txt
 !skynet_voice*.py
 !test_skynet_voice.py
 !prepare_voice_linux.py

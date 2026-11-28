@@ -10,5 +10,8 @@ RUN pip install --no-cache-dir -r requirements.txt && pip install --no-cache-dir
 # add ~1 GB and are ignored when device=cpu.
 RUN pip install --no-cache-dir nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
 ENV LD_LIBRARY_PATH=/usr/local/lib/python3.12/site-packages/nvidia/cublas/lib:/usr/local/lib/python3.12/site-packages/nvidia/cudnn/lib
+ARG SKYNET_INSTALL_TERA=0
+COPY requirements-tera.txt .
+RUN if [ "$SKYNET_INSTALL_TERA" = 1 ]; then pip install --no-cache-dir -r requirements-tera.txt; fi
 COPY skynet_voice*.py test_skynet_voice.py prepare_voice_linux.py smoke_voice_core.py ./
 CMD ["python", "skynet_voice.py"]

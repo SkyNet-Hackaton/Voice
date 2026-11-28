@@ -6,6 +6,7 @@ services:
       dockerfile: Dockerfile.voice-linux
       args:
         TORCH_VERSION: ${TORCH_VERSION:-2.15.0+cpu}
+        SKYNET_INSTALL_TERA: ${SKYNET_INSTALL_TERA:-0}
     # Linux only: CoreClient validates literal private/loopback IPs.
     network_mode: host
     # STT on the host GPU (requires nvidia-container-toolkit). SKYNET_STT_DEVICE
@@ -17,6 +18,8 @@ services:
       CORE_BASE_URL: http://127.0.0.1:${CORE_PORT:-8000}
       HF_HOME: /models/hf
       SKYNET_SILERO_MODEL: /models/v5_6_ru.pt
+      SKYNET_TERA_MODEL: /runtime/voice-linux/tera-assets
+      PYTHONPATH: /runtime/voice-linux/tera-assets
       SKYNET_WHISPER_MODEL: ${SKYNET_WHISPER_MODEL:-small}
       # "auto" runs Whisper on the passed-through GPU and falls back to the CPU
       # path on any CUDA error. Set cpu to keep the old local-CPU behaviour.
@@ -24,7 +27,8 @@ services:
       SKYNET_VOICE_HALF_DUPLEX: ${SKYNET_VOICE_HALF_DUPLEX:-1}
       # Pause that ends a turn. Lower is faster but may cut a thinking pause.
       SKYNET_END_OF_TURN_MS: ${SKYNET_END_OF_TURN_MS:-1200}
-      SKYNET_OPEN_QUESTION_END_MS: ${SKYNET_OPEN_QUESTION_END_MS:-900}
+      SKYNET_OPEN_QUESTION_END_MS: ${SKYNET_OPEN_QUESTION_END_MS:-1660}
+      SKYNET_OPEN_QUESTION_ENDPOINT_MS: ${SKYNET_OPEN_QUESTION_ENDPOINT_MS:-1600}
       # Safety cap for one spoken turn. Long explanations with a pause used to
       # be cut at 8 s; 16 s leaves room for a full sentence.
       SKYNET_MAX_UTTERANCE_MS: ${SKYNET_MAX_UTTERANCE_MS:-8000}
@@ -46,7 +50,7 @@ services:
       # caller has to speak for this long with a confident VAD score.
       SKYNET_BARGEIN_MIN_MS: ${SKYNET_BARGEIN_MIN_MS:-350}
       SKYNET_BARGEIN_VAD: ${SKYNET_BARGEIN_VAD:-0.7}
-    command: ["python", "skynet_voice.py", "--core-url", "http://127.0.0.1:${CORE_PORT:-8000}", "--audio-host", "127.0.0.1", "--pbx-host", "127.0.0.1"]
+    command: ["python", "skynet_voice.py", "--core-url", "http://127.0.0.1:${CORE_PORT:-8000}", "--audio-host", "127.0.0.1", "--pbx-host", "127.0.0.1", "--voice", "${SKYNET_VOICE_TTS:-auto}"]
     volumes:
       - voice-models:/models
       - ./runtime/voice-linux:/runtime/voice-linux

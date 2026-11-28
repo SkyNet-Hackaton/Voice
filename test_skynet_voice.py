@@ -273,14 +273,15 @@ class VoiceGateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_silero_vad_keeps_pause_between_details_in_open_answer(self):
         captured = asyncio.get_running_loop().create_future()
-        vad = FakeVAD([0.9] * 12 + [0.02] * 45 + [0.9] * 12 + [0.02] * 60)
+        gap_frames, closing_frames = 70, 90
+        vad = FakeVAD([0.9] * 12 + [0.02] * gap_frames + [0.9] * 12 + [0.02] * closing_frames)
         utterance = Utterance(captured, vad=vad, turn_end_frames=OPEN_QUESTION_END_FRAMES,
                               endpoint_frames=OPEN_QUESTION_ENDPOINT_FRAMES)
         speech = self.frame(500) * 12
-        pause = bytes(FRAME_BYTES * 45)
+        pause = bytes(FRAME_BYTES * gap_frames)
         utterance.feed(speech + pause)
         self.assertFalse(captured.done())
-        utterance.feed(speech + bytes(FRAME_BYTES * 60))
+        utterance.feed(speech + bytes(FRAME_BYTES * closing_frames))
         self.assertTrue((await captured).startswith(speech + pause + speech))
 
     async def test_short_pause_inside_a_phrase_does_not_end_the_turn(self):

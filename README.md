@@ -1,10 +1,10 @@
 # Голосовой модуль SkyNet
 
-Voice принимает телефонный звук из Asterisk AudioSocket. Локальный Faster Whisper распознаёт русскую речь. Voice отправляет события в командный [Core Module](https://github.com/SkyNet-Hackaton/Core-Module) и локально озвучивает его ответы через Silero. Core ведёт диалог, создаёт карточку после подтверждения и выбирает отдел. Asterisk переводит тот же звонок.
+Voice принимает телефонный звук из Asterisk AudioSocket. Локальный Faster Whisper распознаёт русскую речь. Voice отправляет события в командный [Core Module](https://github.com/SkyNet-Hackaton/Core-Module) и локально озвучивает его ответы. Core ведёт диалог, создаёт карточку после подтверждения и выбирает отдел. Asterisk переводит тот же звонок.
 
 Если клиент перебивает, Voice останавливает озвучку. После короткого шума, отголоска своего вопроса или пустого распознавания Voice продолжает слушать и ждёт ответа перед просьбой повторить. Перед переводом абонент слышит предупреждение в Voice или записанное объявление из Asterisk.
 
-Когда Voice собирает детали, Silero VAD даёт абоненту секунду на паузу между частями ответа. Порог задаётся через `SKYNET_OPEN_QUESTION_ENDPOINT_MS`. Для короткого подтверждения используется обычный порог `SKYNET_ENDPOINT_MS` (400 мс по умолчанию). `SKYNET_OPEN_QUESTION_END_MS` ограничивает время тишины открытого ответа сверху (1200 мс по умолчанию).
+Когда Voice собирает детали, Silero VAD даёт абоненту до 1,6 секунды на паузу между частями ответа. Порог задаётся через `SKYNET_OPEN_QUESTION_ENDPOINT_MS`. Для короткого подтверждения используется обычный порог `SKYNET_ENDPOINT_MS` (400 мс по умолчанию). `SKYNET_OPEN_QUESTION_END_MS` ограничивает время тишины открытого ответа сверху (1660 мс по умолчанию).
 
 ## Подготовка
 
@@ -36,6 +36,22 @@ Invoke-WebRequest -Uri 'https://models.silero.ai/models/tts/ru/v5_6_ru.pt?downlo
 ```
 
 Адрес Core должен быть локальным или внутренним IP. Voice обрабатывает звук в памяти и отправляет в Core распознанные реплики. Для реальной линии ограничь доступ к портам АТС и Voice внутри контура SkyNet.
+
+## Голос TeraTTS в Linux Compose
+
+Команды выполняются из корня Voice после подготовки `runtime/voice-linux/voice.env` и моделей распознавания. Скачивание требует клиент `hf` из `huggingface_hub`. Условия использования хранятся в файлах лицензий модели. Стандартный образ с подготовленной моделью Silero использует `xenia`.
+
+```bash
+hf download TeraSpace/TeraTTSv2 --revision 4c3bf2eb99c148cb657af10bd3bf717befb714c8 \
+  --include 'LICENSE*' 'RUACCENT_NOTICE.txt' 'teratts*.py' 'unicode_indexer.json' \
+  'models/duration_predictor.onnx' 'models/text_encoder.onnx' \
+  'models/sampler_distilled_cfg3_8step.onnx' 'models/vocoder.onnx' \
+  'ruaccent/dictionary/*' 'styles/ru_f1/*' --local-dir runtime/voice-linux/tera-assets
+export SKYNET_INSTALL_TERA=1 SKYNET_VOICE_TTS=tera:ru_f1
+docker compose --env-file runtime/voice-linux/voice.env -f compose.voice-linux.yaml build voice
+```
+
+Затем запусти Integration из той же оболочки. Его `start.sh` запускает уже собранный образ Voice. Явный профиль `tera:ru_f1` сообщит об ошибке запуска, если модель или зависимость отсутствует. Резервное объявление АТС использует отдельный локальный WAV.
 
 ## Локальная репетиция на Windows
 
