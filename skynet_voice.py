@@ -529,7 +529,10 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         parser.error("Задайте SKYNET_VOICE_PBX_TOKEN длиной от 32 до 128 символов A-Z, a-z, 0-9, _ или -.")
     try:
-        core = CoreClient(args.core_url, os.environ.get("CORE_TOKEN_VOICE", ""))
+        timeout = float(os.environ.get("SKYNET_CORE_TIMEOUT", "7"))
+        if not 0 < timeout <= 60:
+            raise ValueError("Invalid SKYNET_CORE_TIMEOUT")
+        core = CoreClient(args.core_url, os.environ.get("CORE_TOKEN_VOICE", ""), timeout)
     except ValueError:
         parser.error("Укажи loopback или внутренний IP Core в --core-url.")
     speech = LocalSpeech()
@@ -550,6 +553,8 @@ def main():
     except (ImportError, ValueError, RuntimeError, OSError, SpeakerError):
         parser.error("Не удалось загрузить локальное распознавание или озвучку. Проверь модели и зависимости.")
     try:
+        from skynet_elevenlabs import ElevenLabsSpeech
+        speech = ElevenLabsSpeech.from_runtime(speech)
         asyncio.run(run(args, VoiceGateway(core), speech, voice, token))
     except KeyboardInterrupt:
         pass

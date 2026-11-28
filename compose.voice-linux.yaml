@@ -15,8 +15,14 @@ services:
       CORE_TOKEN_VOICE: ${CORE_TOKEN_VOICE:-}
       SKYNET_VOICE_PBX_TOKEN: ${SKYNET_VOICE_PBX_TOKEN:?Run python init_voice_linux.py first}
       CORE_BASE_URL: http://127.0.0.1:${CORE_PORT:-8000}
+      SKYNET_CORE_TIMEOUT: ${SKYNET_CORE_TIMEOUT:-7}
       HF_HOME: /models/hf
       SKYNET_SILERO_MODEL: /models/v5_6_ru.pt
+      SKYNET_TTS_PROVIDER: ${SKYNET_TTS_PROVIDER:-silero}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_TTS_VOICE: ${OPENROUTER_TTS_VOICE:-sarah}
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      ELEVENLABS_VOICE_ID: ${ELEVENLABS_VOICE_ID:-}
       SKYNET_WHISPER_MODEL: ${SKYNET_WHISPER_MODEL:-small}
       # "auto" runs Whisper on the passed-through GPU and falls back to the CPU
       # path on any CUDA error. Set cpu to keep the old local-CPU behaviour.
