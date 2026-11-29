@@ -26,9 +26,12 @@ services:
       SKYNET_STT_DEVICE: ${SKYNET_STT_DEVICE:-auto}
       SKYNET_VOICE_HALF_DUPLEX: ${SKYNET_VOICE_HALF_DUPLEX:-1}
       # Pause that ends a turn. Lower is faster but may cut a thinking pause.
-      SKYNET_END_OF_TURN_MS: ${SKYNET_END_OF_TURN_MS:-1200}
-      SKYNET_OPEN_QUESTION_END_MS: ${SKYNET_OPEN_QUESTION_END_MS:-1660}
-      SKYNET_OPEN_QUESTION_ENDPOINT_MS: ${SKYNET_OPEN_QUESTION_ENDPOINT_MS:-1600}
+      # Demo profile: keep every gap under a second so the agent answers
+      # promptly, while the open-question pair stays long enough for a caller
+      # to think mid-sentence.
+      SKYNET_END_OF_TURN_MS: ${SKYNET_END_OF_TURN_MS:-700}
+      SKYNET_OPEN_QUESTION_END_MS: ${SKYNET_OPEN_QUESTION_END_MS:-800}
+      SKYNET_OPEN_QUESTION_ENDPOINT_MS: ${SKYNET_OPEN_QUESTION_ENDPOINT_MS:-500}
       # Safety cap for one spoken turn. Long explanations with a pause used to
       # be cut at 8 s; 16 s leaves room for a full sentence.
       SKYNET_MAX_UTTERANCE_MS: ${SKYNET_MAX_UTTERANCE_MS:-8000}
@@ -42,10 +45,10 @@ services:
       SKYNET_VAD_END: ${SKYNET_VAD_END:-0.35}
       # A pause is confirmed from the median level of this window; keep it
       # short so the agent answers promptly.
-      SKYNET_ENDPOINT_MS: ${SKYNET_ENDPOINT_MS:-400}
-      SKYNET_ENDPOINT_CONFIRM_MS: ${SKYNET_ENDPOINT_CONFIRM_MS:-100}
+      SKYNET_ENDPOINT_MS: ${SKYNET_ENDPOINT_MS:-300}
+      SKYNET_ENDPOINT_CONFIRM_MS: ${SKYNET_ENDPOINT_CONFIRM_MS:-80}
       # Half-duplex only: skip the speaker tail just after playback.
-      SKYNET_LISTEN_GUARD_MS: ${SKYNET_LISTEN_GUARD_MS:-200}
+      SKYNET_LISTEN_GUARD_MS: ${SKYNET_LISTEN_GUARD_MS:-80}
       # Full-duplex barge-in: an echo of our own prompt must not cut it, so a
       # caller has to speak for this long with a confident VAD score.
       SKYNET_BARGEIN_MIN_MS: ${SKYNET_BARGEIN_MIN_MS:-350}
