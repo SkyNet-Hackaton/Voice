@@ -31,6 +31,17 @@ Invoke-WebRequest -Uri 'https://models.silero.ai/models/tts/ru/v5_6_ru.pt?downlo
 
 Адрес Core должен быть локальным или внутренним IP. Voice обрабатывает звук в памяти и отправляет в Core распознанные реплики. Для реальной линии ограничь доступ к портам АТС и Voice внутри контура SkyNet.
 
+## Озвучка ElevenLabs в учебном звонке
+
+Для ElevenLabs через OpenRouter задайте в окружении Voice
+`SKYNET_TTS_PROVIDER=openrouter` и `OPENROUTER_API_KEY`. По умолчанию
+используется Eleven Flash v2.5 и голос `sarah`. Голос можно выбрать
+через `OPENROUTER_TTS_VOICE`. Для прямого подключения задайте
+`ELEVENLABS_API_KEY` и `ELEVENLABS_VOICE_ID` вместо режима OpenRouter.
+При сбое облачной озвучки используется Silero. В облако отправляется текст
+ответа для синтеза. Используйте только синтетические данные. Whisper
+обрабатывает клиентское аудио локально.
+
 ## Локальная репетиция на Windows
 
 Клонируй Core в `runtime/team-core`. Проверенная ревизия `e42504ebe08538c52fee1dd30e8cb5351e498c0a`. Для вымышленных реплик абонента включи русскую системную озвучку Windows.
