@@ -9,6 +9,21 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
 
+def openrouter_tts_payload(text, model, voice):
+    payload = {'input':text, 'model':model, 'response_format':'mp3'}
+    if voice:
+        payload['voice'] = voice
+    if model.startswith('elevenlabs/'):
+        payload['provider'] = {'options':{'elevenlabs':{
+            'language_code':'ru', 'seed':1729, 'output_format':'mp3_22050_32',
+            'voice_settings':{
+                'stability':0.74, 'similarity_boost':0.75, 'style':0,
+                'use_speaker_boost':False, 'speed':1.05,
+            },
+        }}}
+    return payload
+
+
 class ElevenLabsSpeech:
     def __init__(self, local, key, voice_id):
         self.local = local
@@ -43,8 +58,7 @@ class ElevenLabsSpeech:
             'language_code': 'ru',
         }
         if self.openrouter_voice:
-            payload = {'input': text, 'model':'elevenlabs/eleven-flash-v2.5',
-                       'voice':self.openrouter_voice, 'response_format':'mp3'}
+            payload = openrouter_tts_payload(text, 'elevenlabs/eleven-flash-v2.5', self.openrouter_voice)
         request = Request(self.url, data=json.dumps(payload).encode(),
                           headers={'Content-Type':'application/json'})
         if self.openrouter_voice:
